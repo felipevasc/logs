@@ -10,7 +10,7 @@
         "T1110.001"
       ],
       "kind": "threshold",
-      "where": "_sec.action:logon _sec.outcome:failure",
+      "where": "_sec.action:(logon OR credential_validation) _sec.outcome:failure",
       "by": [
         "_sec.identity",
         "_sec.service",
@@ -51,7 +51,7 @@
         "T1110.001"
       ],
       "kind": "threshold",
-      "where": "_sec.action:logon _sec.outcome:failure",
+      "where": "_sec.action:(logon OR credential_validation) _sec.outcome:failure",
       "by": [
         "_sec.identity",
         "_sec.service",
@@ -92,7 +92,7 @@
         "T1110.003"
       ],
       "kind": "distinct",
-      "where": "_sec.action:logon _sec.outcome:failure",
+      "where": "_sec.action:(logon OR credential_validation) _sec.outcome:failure",
       "by": [
         "_sec.namespace",
         "_sec.service",
@@ -139,11 +139,11 @@
       "window": "30m",
       "steps": [
         {
-          "where": "_sec.action:logon _sec.outcome:failure",
+          "where": "_sec.action:(logon OR credential_validation) _sec.outcome:failure",
           "count": 5
         },
         {
-          "where": "_sec.action:logon _sec.outcome:success"
+          "where": "_sec.action:(logon OR credential_validation) _sec.outcome:success"
         }
       ],
       "summary": "Falhas seguidas de acesso bem-sucedido a partir de {@src_ip}",
@@ -188,11 +188,11 @@
       "window": "30m",
       "steps": [
         {
-          "where": "_sec.action:logon _sec.outcome:failure",
+          "where": "_sec.action:(logon OR credential_validation) _sec.outcome:failure",
           "count": 8
         },
         {
-          "where": "_sec.action:logon _sec.outcome:success"
+          "where": "_sec.action:(logon OR credential_validation) _sec.outcome:success"
         }
       ],
       "summary": "{@user} foi acessada após falhas repetidas",

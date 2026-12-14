@@ -4152,22 +4152,37 @@ pub fn visit_evtx_file(
         .with_configuration(evtx::ParserSettings::default().num_threads(1));
     let mut count = 0usize;
     let mut skipped = 0usize;
+    // Retain one row to report a partial read without fabricating an event.
+    let mut pending = None;
+    let mut truncated = false;
     for record in parser.records() {
         crate::operations::check()?;
         if count >= max_events {
+            truncated = true;
             break;
         }
         match record {
             Ok(record) => match parse_event_xml(&record.data) {
                 Some(mut event) => {
                     event.fields.insert("EventRecordID".into(), Value::from(record.event_record_id));
-                    visit(event)?;
+                    if let Some(previous) = pending.replace(event) {
+                        visit(previous)?;
+                    }
                     count += 1;
                 }
                 None => skipped += 1,
             },
             Err(_) => skipped += 1,
         }
+    }
+    if let Some(mut last) = pending {
+        if skipped > 0 {
+            last.fields.insert("log.read.errors".into(), Value::from(skipped));
+        }
+        if truncated {
+            last.fields.insert("log.read.truncated".into(), Value::Bool(true));
+        }
+        visit(last)?;
     }
     if count == 0 && skipped > 0 {
         return Err(format!("Nenhum evento legível no EVTX ({skipped} registros com erro)."));
@@ -4201,7 +4216,7 @@ unsafe fn render_event_xml(h: windows::Win32::System::EventLog::EVT_HANDLE) -> O
     Some(String::from_utf16_lossy(&buf[..len]))
 }
 
-fn parse_event_xml(xml: &str) -> Option<Event> {
+pub(crate) fn parse_event_xml(xml: &str) -> Option<Event> {
     let doc = roxmltree::Document::parse(xml).ok()?;
     let root = doc.root_element();
     let system = root.children().find(|n| n.has_tag_name("System"))?;
@@ -4232,6 +4247,34 @@ fn parse_event_xml(xml: &str) -> Option<Event> {
             .insert("channel".into(), Value::from(n.text().unwrap_or_default()));
     }
 
+    for n in system.children().filter(|n| n.is_element()) {
+        let attributes: &[(&str, &str)] = match n.tag_name().name() {
+            "Correlation" => &[("ActivityID", "winlog.activity_id"), ("RelatedActivityID", "winlog.related_activity_id")],
+            "Execution" => &[("ProcessID", "winlog.emitter.pid"), ("ThreadID", "winlog.emitter.tid")],
+            "Security" => &[("UserID", "winlog.emitter.sid")],
+            "EventRecordID" | "Version" => {
+                let key = if n.has_tag_name("Version") { "winlog.version" } else { "EventRecordID" };
+                if let Some(value) = n.text() {
+                    ev.fields.insert(key.into(), Value::from(value.trim()));
+                }
+                &[]
+            }
+            _ => &[],
+        };
+        for &(name,key) in attributes {
+            if let Some(value) = n.attribute(name) {
+                ev.fields.insert(key.into(), Value::from(value));
+            }
+        }
+    }
+    let mut ordinals = std::collections::HashMap::<String, usize>::new();
+    let mut leaf = |name: String, value: &str| {
+        let count = ordinals.entry(name.clone()).or_default();
+        *count += 1;
+        let key = if *count == 1 && !ev.fields.contains_key(&name) { name }
+                  else { format!("{name}[{count}]") };
+        ev.fields.entry(key).or_insert_with(|| Value::from(value));
+    };
     // Corpo do evento: EventData (Data name=valor) ou UserData.
     let mut parts: Vec<String> = Vec::new();
     if let Some(data) = root.children().find(|n| n.has_tag_name("EventData")) {
@@ -4239,8 +4282,9 @@ fn parse_event_xml(xml: &str) -> Option<Event> {
             let text = d.text().unwrap_or_default().trim();
             if let Some(name) = d.attribute("Name") {
                 parts.push(format!("{name}={text}"));
-                ev.fields.insert(name.to_string(), Value::from(text));
+                leaf(name.to_string(), text);
             } else if !text.is_empty() {
+                leaf("winlog.data".to_owned(), text);
                 parts.push(text.to_string());
             }
         }
@@ -4251,6 +4295,10 @@ fn parse_event_xml(xml: &str) -> Option<Event> {
         {
             let text = d.text().unwrap_or_default().trim();
             if !text.is_empty() {
+                let mut path: Vec<_> = d.ancestors().take_while(|n| *n != ud)
+                    .filter(|n| n.is_element()).take(32).map(|n| n.tag_name().name()).collect();
+                path.reverse();
+                leaf(format!("UserData.{}", path.join(".")), text);
                 parts.push(format!("{}={text}", d.tag_name().name()));
             }
         }

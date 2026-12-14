@@ -1,3 +1,35 @@
+.op-ranges {
+  max-height: 320px;
+  overflow: auto;
+  border-top: 1px solid var(--op-line);
+}
+.op-range-line {
+  display: grid;
+  grid-template-columns: minmax(80px, 1.1fr) minmax(90px, 2fr) auto;
+  gap: 6px 12px;
+  padding: 6px 20px;
+  align-items: center;
+  font-size: 12px;
+}
+.op-range-name, .op-range-name small {
+  display: block;
+  text-overflow: ellipsis;
+  overflow: hidden;
+  white-space: nowrap;
+}
+.op-range-info { grid-column: 1/-1; white-space: pre-line; overflow-wrap: anywhere; }
+.op-range-name small, .op-range-info, .op-links small { color: var(--op-muted); }
+.op-range-buckets {
+  height: 22px; display: flex; align-items: end; gap: 1px;
+  border-bottom: 1px solid var(--op-line);
+}
+.op-range-buckets i { flex: 1; background: var(--op-accent); height: 0; }
+.op-range-buckets.op-no-time { background: repeating-linear-gradient(135deg,transparent 0 5px,var(--op-line) 5px 6px); }
+.op-links { display: flex; gap: 6px; overflow-x: auto; padding: 6px 1px; }
+.op-links .op-control { display: grid; grid-template-columns: auto auto; flex: none; border: 1px solid var(--op-line); text-align: start; }
+.op-links small { grid-column: 2; white-space: nowrap; }
+.op-links i { color: var(--op-signal); }
+.op-range-line:hover { background: #ffffff08; }
 #ws-signals {
   margin-bottom: 14px;
 }

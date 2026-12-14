@@ -458,12 +458,13 @@
     "format": "jsonl",
     "records": 2,
     "stamped": 2,
-    "digest": "aaf0454e6b057919",
+    "digest": "abe5086cfb4f8e0a",
     "fields": {
       "awsRegion": 2,
       "eventName": 2,
       "eventSource": 2,
       "eventTime": 2,
+      "log.record.path": 2,
       "sourceIPAddress": 2,
       "userIdentity.type": 2,
       "userIdentity.userName": 2

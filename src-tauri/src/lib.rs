@@ -106,6 +106,7 @@ mod insights;
 mod java_stacktrace;
 mod journeys;
 mod operational;
+mod artifacts;
 mod mcp;
 mod model;
 mod operations;
@@ -470,6 +471,9 @@ fn index_source_file(
         .unwrap_or_default()
         .to_string_lossy()
         .to_lowercase();
+    if artifacts::supported(&extension) && format == "auto" {
+        return workspace::index_artifact(&physical, path, &extension);
+    }
     if extension == "evtx" {
         let mut idx = workspace::index_channel(&physical, usize::MAX)?;
         idx.parts[0].path = path.to_string();

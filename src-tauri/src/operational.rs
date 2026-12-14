@@ -1,5 +1,6 @@
 //! Exact scoped diagnostics. Row indices never leave the captured view without a
 //! stable reference. Temporary SQLite tables keep high-cardinality IDs off heap.
+mod related;
 use crate::{entities, journeys, model::Event, query::Filter, AppState};
 use rusqlite::{params, Connection};
 use serde::{Deserialize, Serialize};
@@ -9,6 +10,8 @@ use tauri::Manager;
 
 #[derive(Serialize, Deserialize, Default)]
 pub struct Report {
+    #[serde(default)]
+    spans: Vec<SourceSpan>,
     total: usize,
     undated: usize,
     #[serde(default)]
@@ -17,7 +20,20 @@ pub struct Report {
     reviews: std::collections::BTreeMap<String, Value>,
 }
 #[derive(Serialize, Deserialize)]
+struct SourceSpan {
+    source: String,
+    host: String,
+    scope: String,
+    total: usize,
+    undated: usize,
+    start: Option<i64>,
+    end: Option<i64>,
+    buckets: Vec<usize>,
+}
+#[derive(Serialize, Deserialize)]
 struct Signal {
+    #[serde(default)]
+    dimension: Option<String>,
     kind: String,
     title: String,
     source: String,
@@ -74,6 +90,7 @@ fn new_signal(
         _ => 35,
     };
     Signal {
+        dimension: None,
         kind: kind.into(),
         title,
         source,
@@ -150,8 +167,9 @@ fn identifier(key: &str) -> bool {
             | "executionid"
     )
 }
-fn projected_outcome(ev: &Event) -> Option<bool> {
-    match entities::action_outcome(ev).1 {
+/// Known outcomes as "rejected?"; unknown stays NULL so it never counts.
+fn projected_outcome(outcome: Option<&str>) -> Option<bool> {
+    match outcome {
         Some("success") => Some(false),
         Some("blocked" | "failure") => Some(true),
         _ => None,
@@ -173,6 +191,7 @@ fn scoped_analysis(
       CREATE TABLE ids(i INTEGER,k TEXT,v TEXT); CREATE TABLE attrs(i INTEGER,k TEXT,v TEXT);").map_err(failure)?;
     let mut report = Report::default();
     {
+        let mut related_rows = related::prepare(&db)?;
         let mut add = db
             .prepare("INSERT INTO f VALUES(?,?,?,?,?,?,?,?,?,?)")
             .map_err(failure)?;
@@ -239,6 +258,7 @@ fn scoped_analysis(
             let scope = [
                 text(e, &["tenant.id", "tenant"]),
                 text(e, &["service.namespace", "namespace"]),
+                text(e, &["_sec.namespace"]),
                 text(
                     e,
                     &[
@@ -265,6 +285,8 @@ fn scoped_analysis(
             } else {
                 e.code.clone()
             };
+            let outcome = entities::action_outcome(e);
+            if selector.is_none() { related::observe(&mut related_rows, i, e, outcome)?; }
             add.execute(params![
                 i,
                 source,
@@ -273,7 +295,7 @@ fn scoped_analysis(
                 e.timestamp,
                 stage,
                 kind,
-                projected_outcome(e),
+                projected_outcome(outcome.1),
                 family,
                 e.level == "Crítico"
             ])
@@ -284,7 +306,7 @@ fn scoped_analysis(
                     Value::Number(n) => n.to_string(),
                     _ => continue,
                 };
-                if v.is_empty() || v.len() > 192 {
+                if matches!(v.trim(), "" | "-" | "--" | "null" | "N/A" | "n/a") || v.len() > 192 {
                     continue;
                 }
                 add_id.execute(params![i, key, v]).map_err(failure)?;
@@ -322,6 +344,26 @@ fn scoped_analysis(
     if selector.is_some() {
         return Ok(report);
     }
+    let mut spans = db.prepare("SELECT src,host,ns,count(*),sum(ts IS NULL),min(ts),max(ts)
+        FROM f GROUP BY src,host,ns ORDER BY count(*) DESC,src,host,ns LIMIT 65").map_err(failure)?;
+    let mut ranges = spans.query([]).map_err(failure)?;
+    let mut buckets = db.prepare("SELECT bin,count(*) FROM timed WHERE src=? AND host=? AND ns=? GROUP BY bin").map_err(failure)?;
+    while let Some(row) = ranges.next().map_err(failure)? {
+        if report.spans.len() == 64 { report.limited = true; break; }
+        let mut span = SourceSpan {
+            source:row.get(0).map_err(failure)?, host:row.get(1).map_err(failure)?,
+            scope:row.get(2).map_err(failure)?, total:row.get(3).map_err(failure)?,
+            undated:row.get(4).map_err(failure)?, start:row.get(5).map_err(failure)?,
+            end:row.get(6).map_err(failure)?, buckets:vec![0;32],
+        };
+        let mut counts = buckets.query(params![span.source,span.host,span.scope]).map_err(failure)?;
+        while let Some(r)=counts.next().map_err(failure)? {
+            let bin: usize = r.get(0).map_err(failure)?;
+            if let Some(slot)=span.buckets.get_mut(bin){*slot=r.get(1).map_err(failure)?;}
+        }
+        report.spans.push(span);
+    }
+    related::finish(&db, view, &mut report)?;
     durations(&db, view, &mut report)?;
     bridges(&db, view, &mut report)?;
     rare(&db, view, &mut report)?;
@@ -628,36 +670,59 @@ fn bridges(db: &Connection, view: &journeys::View<'_>, report: &mut Report) -> R
       SELECT d.*,f.src,f.ns,f.ts,count(*) OVER(PARTITION BY f.ns,d.k,d.v) used FROM ids d JOIN f USING(i))
       SELECT * FROM keys WHERE used<=64 AND ts IS NOT NULL;
       CREATE INDEX lk_value ON linking(ns,k,v,ts,src); CREATE INDEX lk_event ON linking(i,k);").map_err(failure)?;
-    let mut stmt=db.prepare("WITH transfer AS(
-       SELECT b.i bridge,e.i last,a.k k1,a.v v1,b.k k2,b.v v2,e.src,
+    // Failures first, at the cost the summary always had. Successes are far
+    // more numerous: only the earliest linked ones are traced, and the
+    // summary says when that pool was full.
+    const SUCCESS_POOL: usize = 4096;
+    let trace = |filter: &str, limit: usize| -> Result<Vec<_>, String> {
+        let mut stmt=db.prepare(&format!("WITH transfer AS(
+       SELECT e.failed rejected,b.i bridge,e.i last,a.k k1,a.v v1,b.k k2,b.v v2,e.src,
        (SELECT x.i FROM linking x WHERE x.k=a.k AND x.v=a.v AND x.ns=a.ns AND x.ts BETWEEN a.ts-3600000 AND a.ts AND x.src<>a.src ORDER BY x.ts DESC,x.i LIMIT 1) first,
        (SELECT count(*) FROM linking x WHERE x.k=a.k AND x.v=a.v AND x.ns=a.ns AND x.ts BETWEEN a.ts-3600000 AND a.ts AND x.src<>a.src) upstream
        FROM f e JOIN linking z ON z.i=e.i JOIN linking b ON b.ns=z.ns AND b.k=z.k AND b.v=z.v AND b.src<>z.src AND b.ts BETWEEN e.ts-3600000 AND e.ts
-       JOIN linking a ON a.i=b.i AND a.k<>b.k WHERE e.failed=1),
+       JOIN linking a ON a.i=b.i AND a.k<>b.k WHERE {filter}),
        paths AS(SELECT *,sum(upstream) OVER(PARTITION BY last,k2,v2) candidates,row_number() OVER(PARTITION BY last,k2,v2 ORDER BY bridge,first,k1) rank FROM transfer WHERE first IS NOT NULL)
-       SELECT first,bridge,last,k1,v1,k2,v2,src,candidates FROM paths WHERE rank=1 ORDER BY last,bridge LIMIT 17").map_err(failure)?;
-    let rows = stmt
-        .query_map([], |r| {
-            Ok((
-                r.get::<_, usize>(0)?,
-                r.get::<_, usize>(1)?,
-                r.get::<_, usize>(2)?,
-                r.get::<_, String>(3)?,
-                r.get::<_, String>(4)?,
-                r.get::<_, String>(5)?,
-                r.get::<_, String>(6)?,
-                r.get::<_, String>(7)?,
-                r.get::<_, usize>(8)?,
-            ))
-        })
-        .map_err(failure)?;
-    for (j, row) in rows.enumerate() {
+       SELECT first,bridge,last,k1,v1,k2,v2,src,candidates,rejected FROM paths WHERE rank=1 AND first<>last ORDER BY last,bridge LIMIT {limit}")).map_err(failure)?;
+        let rows = stmt
+            .query_map([], |r| {
+                Ok((
+                    r.get::<_, usize>(0)?,
+                    r.get::<_, usize>(1)?,
+                    r.get::<_, usize>(2)?,
+                    r.get::<_, String>(3)?,
+                    r.get::<_, String>(4)?,
+                    r.get::<_, String>(5)?,
+                    r.get::<_, String>(6)?,
+                    r.get::<_, String>(7)?,
+                    r.get::<_, usize>(8)?,
+                    r.get::<_, bool>(9)?,
+                ))
+            })
+            .map_err(failure)?;
+        rows.collect::<Result<Vec<_>, _>>().map_err(failure)
+    };
+    let mut rows = trace("e.failed=1", 17)?;
+    if rows.len() < 17 {
+        db.execute_batch(&format!("CREATE TEMP TABLE success_pool(i INTEGER PRIMARY KEY);
+          INSERT INTO success_pool SELECT DISTINCT l.i FROM linking l JOIN f USING(i) WHERE f.failed=0 ORDER BY l.i LIMIT {SUCCESS_POOL};")).map_err(failure)?;
+        let pooled: usize = db
+            .query_row("SELECT count(*) FROM success_pool", [], |r| r.get(0))
+            .map_err(failure)?;
+        if pooled == SUCCESS_POOL {
+            report.limited = true;
+        }
+        if pooled > 0 {
+            rows.extend(trace("e.failed=0 AND e.i IN (SELECT i FROM success_pool)", 17 - rows.len())?);
+        }
+    }
+    for (j, row) in rows.into_iter().enumerate() {
         if j == 16 {
             report.limited = true;
             break;
         }
-        let (first, bridge, last, k1, v1, k2, v2, src, candidates) = row.map_err(failure)?;
+        let (first, bridge, last, k1, v1, k2, v2, src, candidates, rejected) = row;
         let mut s=new_signal("bridge",format!("Falha vinculada a {k2}={v2}"),src,1,1,format!("O registro de passagem contém {k1}={v1} e {k2}={v2}. Os extremos compartilham identificadores na mesma janela de uma hora. Reutilização ou compartilhamento de IDs admite outros caminhos. O resultado pertence ao último registro."));
+        if !rejected { s.title = format!("Sucesso vinculado a {k2}={v2}"); s.priority = 47; }
         if candidates > 1 {
             s.title = format!("Vínculo ambíguo · {k2}={v2}");
             s.detail.push_str(&format!(
@@ -668,7 +733,7 @@ fn bridges(db: &Connection, view: &journeys::View<'_>, report: &mut Report) -> R
         for (idx, role) in [
             (first, "Origem possível"),
             (bridge, "Passagem observada"),
-            (last, "Falha observada"),
+            (last, if rejected { "Falha observada" } else { "Sucesso observado" }),
         ] {
             s.examples.push(proof(view, idx, role)?)
         }
@@ -804,7 +869,7 @@ pub async fn operational_report(
         let events = case.as_deref();
         crate::workspace::validate(&filters)?;
         let key = format!(
-            "operational-v2-{}-{offset}",
+            "operational-v3-{}-{offset}",
             selector.as_deref().unwrap_or("report")
         );
         crate::computed_cache::scope(state.inner(), &filters, events, &key, || {
@@ -953,15 +1018,105 @@ mod tests {
             ["copy_id=14", "copy_id=15"]
         );
     }
+
+    fn win(id: usize, code: &str, fields: Value) -> Event {
+        let mut e=event(id,"Microsoft-Windows-Security-Auditing",Some(1_700_000_000_000 + id as i64*100),fields);
+        e.code=code.into();
+        e
+    }
+
+    fn related_report(events:&[Event])->Report{
+        let state=crate::regression_tests::state_for(crate::SourceData::None);
+        journeys::with_view(&state,&[],Some(events),analysis).unwrap()
+    }
+
+    #[test]
+    fn distinguishes_scoped_sessions_from_validation_and_explicit_attempts(){
+        let mut rows=vec![
+            win(0,"4624",json!({"computer":"a","TargetLogonId":"0x11","TargetUserName":"Case"})),
+            win(1,"4672",json!({"computer":"b","SubjectLogonId":"17","SubjectUserName":"case"})),
+            win(2,"4648",json!({"computer":"a","SubjectUserName":"case","TargetUserName":"other","TargetServerName":"svc"})),
+            win(3,"4776",json!({"computer":"a","Status":"0x0","TargetUserName":"case"}))
+        ];
+        assert_eq!(entities::action_outcome(&rows[2]),(Some("logon_explicit"),None));
+        assert_eq!(entities::action_outcome(&rows[3]),(Some("credential_validation"),Some("success")));
+        assert!(!related_report(&rows).signals.iter().any(|s|s.kind=="session"));
+        rows.push(win(4,"4672",json!({"computer":"a","SubjectLogonId":"17","SubjectUserName":"case"})));
+        rows.push(win(5,"4634",json!({"computer":"a","TargetLogonId":"0x11","TargetUserName":"case"})));
+        let report=related_report(&rows);
+        let s=report.signals.iter().find(|s|s.kind=="session").unwrap();
+        assert_eq!(s.cases[0].1.iter().map(|r|r.code.as_str()).collect::<Vec<_>>(),["4624","4672","4634"]);
+        rows.push(win(6,"4624",json!({"computer":"a","TargetLogonId":"17","TargetUserName":"case"})));
+        assert!(!related_report(&rows).signals.iter().any(|s|s.kind=="session"));
+    }
+
+    #[test]
+    fn coverage_keeps_unknowns_separate_and_counts_distinct_actors(){
+        let rows:Vec<_>=(0..1000).map(|i|win(i,"4625",json!({
+          "computer":"server","channel":"Security","EventRecordID":i+1,
+          "IpAddress":if i<20{"192.0.2.3"}else{"-"},
+          "WorkstationName":if i<320{"terminal"}else{""},
+          "TargetUserName":format!("u{}",i%5)
+        }))).collect();
+        let report=related_report(&rows);
+        let signal=report.signals.iter().find(|s|s.kind=="coverage").unwrap();
+        assert_eq!((signal.count,signal.population),(980,1000));
+        assert_eq!(signal.measures.iter().map(|m|m.1 as usize).collect::<Vec<_>>(),[20,300,680]);
+        assert!(report.signals.iter().any(|s|s.kind=="wave"&&s.count==5));
+        assert!(!report.signals.iter().any(|s|s.kind=="continuity"));
+        assert_eq!(report.spans[0].buckets.iter().sum::<usize>(),1000);
+    }
+    #[test]
+    fn rename_requires_adjacent_unique_positions_in_one_stream() {
+        let mut rows = vec![];
+        for (id, code, name) in [(0, "USN_OLD", "old"), (1, "USN_NEW", "new")] {
+            let mut item = event(id, "NTFS USN", Some(10), json!({
+                "file.name": name, "file.reference":"123", "usn.stream_id":"one",
+                "usn":id*64, "usn.length":64
+            }));
+            item.code = code.to_string();
+            rows.push(item);
+        }
+        let paired = |rows: &[Event]| related_report(rows).signals.iter().any(|s| s.kind=="rename");
+        assert!(paired(&rows));
+        for (key, value) in [("usn",json!(128)), ("usn.stream_id",json!("two")), ("file.reference",json!("124"))] {
+            let mut other = rows.clone();
+            other[1].fields.insert(key.into(),value);
+            assert!(!paired(&other));
+        }
+        rows.push(rows[1].clone());
+        assert!(!paired(&rows));
+    }
+    #[test]
+    fn jumps_are_per_channel_and_success_bridges_are_visible(){
+        let rows=vec![
+            win(0,"4625",json!({"computer":"a","channel":"Security","EventRecordID":12})),
+            win(1,"4625",json!({"computer":"a","channel":"Security","EventRecordID":10})),
+            win(2,"4625",json!({"computer":"a","channel":"Other","EventRecordID":11})),
+            event(3,"web",Some(10),json!({"order":"A1"})),
+            event(4,"transport",Some(11),json!({"order":"A1","batch":"B2"})),
+            event(5,"store",Some(12),json!({"batch":"B2","event.action":"logon","event.outcome":"success"})),
+        ];
+        let report=related_report(&rows);
+        assert!(report.signals.iter().any(|s|s.kind=="continuity" && s.count==1));
+        assert!(report.signals.iter().any(|s|s.kind=="bridge" && s.title.starts_with("Sucesso")));
+    }
+    #[test]
+    fn xml_retains_context_and_duplicates() {
+        let e=crate::sources::parse_event_xml(r#"<Event><System><Provider Name="Vendor"/><EventRecordID>9</EventRecordID><Correlation ActivityID="ab"/><Execution ProcessID="19"/></System><UserData><Logon><User>a</User><User>b</User></Logon></UserData></Event>"#).unwrap();
+        for (k,v)in [("EventRecordID","9"),("winlog.activity_id","ab"),("winlog.emitter.pid","19"),("UserData.Logon.User","a"),("UserData.Logon.User[2]","b")]{
+            assert_eq!(e.fields[k],v);
+        }
+    }
     #[test]
     fn native_codes_are_scoped_and_message_categories_survive() {
         let mut e = event(1, "Microsoft-Windows-Security-Auditing", None, json!({}));
         e.code = "4624".into();
-        assert_eq!(projected_outcome(&e), Some(false));
+        assert_eq!(projected_outcome(entities::action_outcome(&e).1), Some(false));
         e.code = "4625".into();
-        assert_eq!(projected_outcome(&e), Some(true));
+        assert_eq!(projected_outcome(entities::action_outcome(&e).1), Some(true));
         e.source = "Bateria".into();
-        assert_eq!(projected_outcome(&e), None);
+        assert_eq!(projected_outcome(entities::action_outcome(&e).1), None);
         assert_ne!(
             log_learning::tokens("id=111 estado=sincronizado"),
             log_learning::tokens("id=222 estado=divergente")

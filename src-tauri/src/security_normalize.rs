@@ -700,7 +700,7 @@ pub fn normalize(ev: &Event, mappings: &[SourceMapping]) -> (Event, Normalized) 
     n.alias(
         ev,
         "principal",
-        if matches!(action, Some("logon" | "auth_success")) {
+        if matches!(action, Some("logon" | "auth_success" | "credential_validation")) {
             &["user.id", "TargetUserSid", "auid"]
         } else {
             &["user.id", "SubjectUserSid", "auid"]

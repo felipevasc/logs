@@ -88,7 +88,12 @@ export async function verifyOperationalSummary(browser) {
         captured: { filters: [] },
         request: async (_, args) => ({
           total: 720,
-          signals: [{ ...signal, cases: cases.slice(args.offset || 0, (args.offset || 0) + 12) }],
+          spans: [{ host: "node-a", source: "audit", start: at, end: at + 320_000,
+            total: 720, undated: 4, buckets: Array(32).fill(22) }],
+          signals: [{ ...signal, cases: cases.slice(args.offset || 0, (args.offset || 0) + 12) },
+            { kind: "coverage", priority: 45, title: "Falhas de acesso", source: "node-a",
+              dimension: "logon", detail: "8 de 10 falhas sem IP", count: 8, population: 10,
+              measures: [["Com IP", 2], ["Sem ambos", 8]], examples: [record(88, "Sem IP", "Falha")] }],
         }),
       },
     );
@@ -105,6 +110,21 @@ export async function verifyOperationalSummary(browser) {
   assert.ok(await panel.getByRole("button", { name: "Explorar operação" }).isVisible());
   assert.ok(await host.evaluate((e) => e.scrollWidth <= e.clientWidth + 1));
   await variant.press("Escape");
+  const ranges = host.getByRole("button", { name: "Cobertura por fonte" });
+  assert.equal(await ranges.getAttribute("aria-expanded"), "false");
+  await ranges.click();
+  assert.equal(await host.locator(".op-range-buckets i").count(), 32);
+  await host.locator(".op-range-line button").click();
+  assert.match(await host.locator(".op-range-info").innerText(), /4 sem horário/);
+  await ranges.click();
+  const coverage = host.locator('[data-kind="coverage"] .op-row');
+  assert.equal(await coverage.getAttribute("aria-expanded"), "false");
+  await coverage.click({ button: "right" });
+  assert.ok(await panel.getByRole("button", { name: "Sem IP no recorte" }).isVisible());
+  await panel.locator(".op-links button").click();
+  assert.match(await panel.locator(".op-raw").innerText(), /"id":88/);
+  await coverage.press("Escape");
+  assert.ok(await host.evaluate((e) => e.scrollWidth <= e.clientWidth + 1));
   assert.deepEqual(errors, []);
   console.log("Resumo, acordeão, registros, hipóteses, escolhas por fonte e teclado aprovados.");
   await page.close();

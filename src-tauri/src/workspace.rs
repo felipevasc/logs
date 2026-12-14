@@ -912,6 +912,14 @@ mod snapshot_cleanup_tests {
 }
 
 pub fn index_channel(channel: &str, max_events: usize) -> Result<sources::FileIndex, String> {
+    index_stream(channel, |visit| sources::visit_channel(channel, max_events, visit).map(|_| ()))
+}
+
+pub fn index_artifact(physical: &str, path: &str, extension: &str) -> Result<sources::FileIndex, String> {
+    index_stream(path, |visit| crate::artifacts::read(Path::new(physical), path, extension, visit))
+}
+
+fn index_stream(channel: &str, stream: impl FnOnce(&mut dyn FnMut(Event) -> Result<(),String>) -> Result<(),String>) -> Result<sources::FileIndex, String> {
     use sha2::{Digest, Sha256};
     let dir = crate::config_dir().join("snapshots");
     std::fs::create_dir_all(&dir).map_err(|e| e.to_string())?;
@@ -921,11 +929,15 @@ pub fn index_channel(channel: &str, max_events: usize) -> Result<sources::FileIn
     ));
     let result = (|| {
         let mut file = BufWriter::new(std::fs::File::create(&path).map_err(|e| e.to_string())?);
-        let count = sources::visit_channel(channel, max_events, |mut event| {
-            let mut hash = Sha256::new();
-            hash.update(channel.as_bytes());
-            hash.update(event.raw.as_bytes());
-            event.event_ref = format!("windows:{:x}", hash.finalize());
+        let mut count = 0usize;
+        stream(&mut |mut event| {
+            count += 1;
+            if event.event_ref.is_empty() {
+                let mut hash = Sha256::new();
+                hash.update(channel.as_bytes());
+                hash.update(event.raw.as_bytes());
+                event.event_ref = format!("windows:{:x}", hash.finalize());
+            }
             serde_json::to_writer(&mut file, &event).map_err(|e| e.to_string())?;
             file.write_all(b"\n").map_err(|e| e.to_string())
         })?;
@@ -2543,6 +2555,9 @@ pub fn archive_kind(path: &str) -> Option<&'static str> {
 /// `.old`) and of compressed, XML, EVTX and spreadsheet logs.
 fn log_extension(ext: &str) -> bool {
     const KNOWN: &[&str] = &[
+        // Bounded artifact readers. Images, dumps and captures that are only
+        // inventoried stay out of folder scans; selecting them still works.
+        "pf", "wer", "usn",
         "log", "logs", "txt", "text", "jsonl", "ndjson", "json", "csv", "tsv", "psv", "evtx", "gz", "bz2", "xz", "zst",
         "zstd", "xml", "out", "err", "audit", "trace", "trc", "syslog", "messages", "old", "bak", "w3c", "cef", "leef",
         "xlsx", "xlsm", "xlsb", "xls", "ods",

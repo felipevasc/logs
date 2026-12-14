@@ -23,6 +23,12 @@ window.Operational = (() => {
   const fmt = (n) => Number(n).toLocaleString("pt-BR", { maximumFractionDigits: 1 });
   const filter = (column, op, value = "", value2 = null) => ({ column, op, value, value2 });
   const kinds = {
+    coverage: ["Cobertura", "fa-chart-column"],
+    session: ["Sessão", "fa-key"],
+    wave: ["Sequência", "fa-layer-group"],
+    continuity: ["Continuidade", "fa-file-lines"],
+    activity: ["Atividade", "fa-clock"],
+    rename: ["Arquivos", "fa-code-branch"],
     duration: ["Duração", "fa-stopwatch"],
     steps: ["Etapas", "fa-code-branch"],
     bridge: ["Vínculo", "fa-link"],
@@ -395,6 +401,63 @@ window.Operational = (() => {
       }
     };
   }
+  const relatedKinds = new Set(["session", "rename", "coverage", "activity", "wave", "continuity"]);
+  function amount(s) {
+    if (s.kind === "coverage") return fmt(s.population) + " · " + fmt(s.count) + " sem IP";
+    if (s.kind === "wave") return fmt(s.count) + " contas";
+    if (s.kind === "bridge") return fmt(s.examples.length) + " registros";
+    if (relatedKinds.has(s.kind)) return s.population ? fmt(s.count) : "Parcial";
+    return s.count == null ? "" : fmt(s.count) + " / " + fmt(s.population);
+  }
+
+  // Keep the same horizontal scale as the overview, even for late-starting sources.
+  function renderSpans(host, spans) {
+    host.replaceChildren();
+    for (const span of spans) {
+      const line = node("div", "op-range-line");
+      const label = node("span", "op-range-name", span.host || span.source || "Sem origem");
+      const provenance = [span.source, span.scope].filter(Boolean).join(" · ");
+      if (span.host) label.append(node("small", "", span.source));
+      const timeline = node("div", "op-range-buckets");
+      const max = Math.max(...span.buckets, 1);
+      const time = (v) => (v == null ? "—" : fmtTsFull(v));
+      const detail = [provenance, time(span.start) + " – " + time(span.end),
+        fmt(span.total) + " registros", fmt(span.undated) + " sem horário"].join("\n");
+      const inspect = button(fmt(span.total), () => {
+        const show = info.hidden;
+        info.hidden = !show;
+        inspect.setAttribute("aria-expanded", String(show));
+      });
+      const info = node("div", "op-range-info", detail);
+      info.hidden = true;
+      inspect.title = label.title = timeline.title = detail;
+      inspect.setAttribute("aria-expanded", "false");
+      inspect.setAttribute("aria-label", "Detalhes de " + label.textContent);
+      for (const n of span.buckets) {
+        const mark = node("i");
+        if (n) {
+          mark.style.height = Math.max(15, 100 * Math.log1p(n) / Math.log1p(max)) + "%";
+          mark.title = fmt(n) + " registros";
+        }
+        timeline.append(mark);
+      }
+      if (!span.buckets.some(Boolean)) timeline.classList.add("op-no-time");
+      line.append(label, timeline, inspect, info);
+      host.append(line);
+    }
+  }
+  function proofStrip(rows, open) {
+    const wrap = node("div", "op-links");
+    rows.forEach((e, index) => {
+      const item = button(e.role, () => open(index), "fa-file-lines");
+      const time = e.timestamp == null ? "" : fmtTsFull(e.timestamp);
+      item.title = [time, e.file || e.source, e.code, e.event_ref].filter(Boolean).join("\n");
+      item.setAttribute("aria-label", e.role + " · " + item.title);
+      if (time) item.append(node("small", "", time));
+      wrap.append(item);
+    });
+    return wrap;
+  }
   function mount(host, overview, ctx) {
     const initial = fromOverview(overview);
     const rows = (filters) =>
@@ -438,7 +501,17 @@ window.Operational = (() => {
       axis.append(ticks);
       axis.setAttribute("aria-label", "Período da linha do tempo");
     }
-    sheet.append(head, axis, list, foot);
+    const spans = node("div", "op-ranges");
+    spans.hidden = true;
+    const toggleSpans = button("", () => {
+      spans.hidden = !spans.hidden;
+      toggleSpans.setAttribute("aria-expanded", String(!spans.hidden));
+      if (!spans.hidden) renderSpans(spans, report.spans);
+    }, "fa-layer-group");
+    toggleSpans.title = "Cobertura por fonte";
+    toggleSpans.setAttribute("aria-label", toggleSpans.title);
+    toggleSpans.setAttribute("aria-expanded", "false");
+    sheet.append(head, axis, spans, list, foot);
     host.replaceChildren(notice, sheet);
     const close = () => {
       if (!active) return;
@@ -541,6 +614,7 @@ window.Operational = (() => {
         article.dataset.kind = s.kind;
         const row = node("button", "op-row");
         row.type = "button";
+        if (relatedKinds.has(s.kind)) row.title = s.detail;
         row.id = "op-row-" + i;
         row.setAttribute("aria-expanded", "false");
         row.setAttribute("aria-controls", "op-detail-" + i);
@@ -550,7 +624,8 @@ window.Operational = (() => {
         row.append(icon(name[1]), caption);
         const graph = node("span", "op-mini");
         graph.setAttribute("aria-hidden", "true");
-        const marks = s.examples.map((e) => e.timestamp).filter(Number.isFinite);
+        const marks = [...s.examples, ...(s.cases || []).flatMap((entry) => entry[1])]
+          .map((e) => e.timestamp).filter(Number.isFinite);
         if (!marks.length && Number.isFinite(s.start)) marks.push(s.start);
         if (s.bins?.some(([n]) => n > 0) && overview.end > overview.start) {
           graph.className = "op-bins";
@@ -586,11 +661,7 @@ window.Operational = (() => {
           node(
             "span",
             "op-amount",
-            s.kind === "bridge"
-              ? fmt(s.examples.length) + " registros"
-              : s.count == null
-                ? ""
-                : fmt(s.count) + " / " + fmt(s.population),
+            amount(s),
           ),
           icon("fa-chevron-down"),
         );
@@ -660,6 +731,11 @@ window.Operational = (() => {
             if (originalButton.getAttribute("aria-expanded") === "true") originalButton.click();
             originalButton.click();
           }
+          const strip = node("div");
+          const refreshStrip = () => {
+            if (relatedKinds.has(s.kind))
+              strip.replaceChildren(proofStrip(selectedProofs(), openRecord));
+          };
           if (s.cases?.length) {
             const pager = node("div", "op-case-pager"),
               label = node("strong"),
@@ -667,6 +743,7 @@ window.Operational = (() => {
             const pages = new Map([[0, cases]]),
               total = s.selector ? s.count : cases.length;
             function display() {
+              refreshStrip();
               label.title = cases[caseIndex][0];
               label.textContent = label.title.replace(/^(?:copy_id|copia_id)=/iu, "Cópia ");
               position.textContent = fmt(offset + caseIndex + 1) + " / " + fmt(total);
@@ -711,6 +788,10 @@ window.Operational = (() => {
             pager.append(label, prev, position, next);
             diagrams.append(pager);
             display();
+          }
+          if (relatedKinds.has(s.kind)) {
+            refreshStrip();
+            diagrams.append(strip);
           }
           if (s.reference?.length && s.observed?.length)
             diagrams.append(aligned(s.reference, s.observed, openRecord));
@@ -838,10 +919,19 @@ window.Operational = (() => {
               },
               more,
             );
+          if (s.kind === "coverage" && s.dimension && ctx.scope === "dataset") {
+            const missing = button("Sem IP no recorte", () => {
+              if (!ctx.current()) return;
+              Workspace.applyFilters([...ctx.captured.filters,filter("@action","equals_exact",s.dimension),
+                filter("@outcome","equals_exact","failure"),filter("@src_ip","empty")],true);
+            }, "fa-filter");
+            missing.title = "Todas as fontes do recorte · " + s.dimension;
+            more.append(missing);
+          }
           const exact = s.filters?.length ? s.filters : null;
           more.append(
             button(
-              s.cases?.length ? "Explorar operação" : s.partial ? "Explorar exemplos" : "Explorar",
+              s.cases?.length ? "Explorar operação" : s.partial || relatedKinds.has(s.kind) ? "Explorar exemplos" : "Explorar",
               async () => {
                 let proofs;
                 try {
@@ -958,6 +1048,7 @@ window.Operational = (() => {
         const result = await ctx.request("operational_report", {});
         if (!ctx.current() || !host.isConnected) return;
         report = result;
+        if (result.spans?.length) head.append(toggleSpans);
         draw();
         for (const [path, choices] of Object.entries(result.reviews || {})) {
           const review = node("details", "op-review-choice");
