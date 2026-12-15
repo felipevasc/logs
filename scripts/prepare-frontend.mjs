@@ -23,7 +23,7 @@ for (const item of [
   "resources.js", "resources.css", "value-inspector.js",
   "field-indexes.js",
   "compromise-progress.js", "lazy-modules.js", "analysis-preferences.js",
-  "log-split.js", "log-split.css",
+  "log-split.js", "log-split.css", "forensics.js", "forensics.css",
   "local-native.js", "local-explorer.js", "local-explorer.css", "file-viewer.js",
   "regex-syntax.js", "regex-editor.js", "regex-editor.css", "regex-assist.js", "regex-workbench.js",
   "event-context.js", "event-pattern-search.js", "field-extraction.js", "extraction-model.js", "columns-engine.js", "columns.js", "columns.css", "extraction.js", "extraction.css",

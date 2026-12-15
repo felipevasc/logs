@@ -66,6 +66,14 @@ const server = createServer(async (req, res) => {
       res.end(await readFile(new URL("./mock-remote.js", import.meta.url)));
       return;
     }
+    if (path === "/__mock-forensics__.js") {
+      res.writeHead(200, { "content-type": MIME[".js"], "cache-control": "no-store" });
+      res.end(await readFile(new URL("./mock-forensics.js", import.meta.url))); return;
+    }
+    if (path === "/__forensics-fixture__.json") {
+      res.writeHead(200, { "content-type": MIME[".json"], "cache-control": "no-store" });
+      res.end(await readFile(new URL("./fixtures/forensics.json", import.meta.url))); return;
+    }
     if (path === "/__mock-pivot__.js") {
       res.writeHead(200, { "content-type": MIME[".js"] });
       res.end(await readFile(new URL("./mock-pivot.js", import.meta.url)));

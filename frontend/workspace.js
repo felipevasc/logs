@@ -13,9 +13,9 @@
     const signature = JSON.stringify(current);
     if (signature !== lastFilters) { history.push(previousSelection); if (history.length > 30) history.shift(); previousSelection = current; lastFilters = signature; cacheKey = ""; lastExploredKey = ""; }
   }
-  const titles = { summary: "Resumo", compromises: "Comprometimentos", timeline: "Linha do tempo", "case-timeline": "Linha do tempo", "case-trails": "Trilhas", journeys: "Possíveis trilhas", explore: "Explorar", compare: "Comparar", evidence: "Evidências", sources: "Arquivos", connections: "Conexões", import: "Abrir logs", "log-split": "Separar logs", "file-viewer": "Visualizar arquivos", extraction: "Extração e normalização", sql: "Console SQL", processes: "Árvores de processos" };
+  const titles = { summary: "Resumo", compromises: "Comprometimentos", timeline: "Linha do tempo", "case-timeline": "Linha do tempo", "case-trails": "Trilhas", journeys: "Possíveis trilhas", explore: "Explorar", compare: "Comparar", evidence: "Evidências", sources: "Arquivos", connections: "Conexões", import: "Abrir logs", "log-split": "Separar logs", forensics: "Imagens e memória", "file-viewer": "Visualizar arquivos", extraction: "Extração e normalização", sql: "Console SQL", processes: "Árvores de processos" };
   // Areas: Análise and Caso read the data; Estrutura holds what feeds it.
-  const STRUCTURE = new Set(["sources", "connections", "import", "log-split", "file-viewer", "extraction"]);
+  const STRUCTURE = new Set(["sources", "connections", "import", "log-split", "forensics", "file-viewer", "extraction"]);
   const TIMELINE_GROUP = new Set(["timeline", "case-timeline", "case-trails", "journeys"]);
   const EXPLORE_GROUP = new Set(["explore", "sql", "processes"]);
   const ZONE_ORDER = { analysis: 0, case: 1, structure: 2 };
@@ -69,7 +69,7 @@
     syncZone(); renderPageTabs(next);
     document.querySelectorAll("[data-page]").forEach(b => { if (b.tagName === "BUTTON") { b.classList.toggle("selected", b.dataset.page === navPage); b.setAttribute("aria-current", b.dataset.page === navPage ? "page" : "false"); } });
     $("#ws-title").textContent = titles[next] || next;
-    $("#ws-reload").hidden = ["sources", "connections", "import", "log-split", "file-viewer", "extraction", "evidence", "case-timeline", "case-trails", "journeys"].includes(next) || !state.loaded;
+    $("#ws-reload").hidden = ["sources", "connections", "import", "log-split", "forensics", "file-viewer", "extraction", "evidence", "case-timeline", "case-trails", "journeys"].includes(next) || !state.loaded;
     $("#ws-clear-scope").hidden = !backendFilters().length || ["evidence", "compromises"].includes(next);
     updateCounts();
     updateContextBar();
@@ -77,12 +77,13 @@
   function updateCounts() {
     $("#ws-evidence-count").textContent = activeCase()?.items?.length || "";
     $("#ws-source-count").textContent = sourceList.length || "";
-    $("#ws-subtitle").textContent = page === "file-viewer" ? "Texto original do arquivo, sem preparar os eventos nem alterar a análise" : page === "extraction" ? "" : page === "log-split" ? "Divide arquivos grandes por texto, padrão, data ou posição, sem abri-los na análise" : page === "compromises" ? `Todo o ${workspaceScope() === "case" ? "Caso ativo" : "conjunto carregado"} · independente dos filtros do Explorar` : page === "evidence" ? (activeCase()?.name || "") : page === "journeys" ? "" : workspaceScope() === "case" ? `${currentCountLabel("registros")} do Caso${backendFilters().length ? " no recorte" : ""}` : state.loaded ? `${currentCountLabel("eventos")}${backendFilters().length ? " no recorte" : ""} · ${sourceList.length || 1} ${sourceList.length === 1 ? "fonte" : "fontes"}` : "";
+    $("#ws-subtitle").textContent = page === "file-viewer" ? "Texto original do arquivo, sem preparar os eventos nem alterar a análise" : page === "extraction" ? "" : page === "log-split" ? "Divide arquivos grandes por texto, padrão, data ou posição, sem abri-los na análise" : page === "forensics" ? "Imagens de disco e cópias de memória, só leitura: arquivos, apagados, registro, recuperação e processos" : page === "compromises" ? `Todo o ${workspaceScope() === "case" ? "Caso ativo" : "conjunto carregado"} · independente dos filtros do Explorar` : page === "evidence" ? (activeCase()?.name || "") : page === "journeys" ? "" : workspaceScope() === "case" ? `${currentCountLabel("registros")} do Caso${backendFilters().length ? " no recorte" : ""}` : state.loaded ? `${currentCountLabel("eventos")}${backendFilters().length ? " no recorte" : ""} · ${sourceList.length || 1} ${sourceList.length === 1 ? "fonte" : "fontes"}` : "";
   }
   async function showPage(next) {
     const request = ++navigation;
     window.RemoteSources?.unmount?.();
     window.LogSplit?.unmount?.();
+    window.Forensics?.unmount?.();
     window.LocalExplorer?.unmount?.();
     window.FileViewer?.unmount?.();
     window.Extraction?.unmount?.();
@@ -135,6 +136,7 @@
     if (next === "import") { empty.hidden = false; content.hidden = true; return; }
     if (next === "connections") { empty.hidden = true; content.hidden = false; content.innerHTML = ""; window.RemoteSources?.mount(content); return; }
     if (next === "log-split") { empty.hidden = true; content.hidden = false; content.innerHTML = ""; await window.LazyModules?.ensure("log-split"); await window.LogSplit?.mount(content); return; }
+    if (next === "forensics") { empty.hidden = true; content.hidden = false; content.innerHTML = ""; await window.LazyModules?.ensure("forensics"); await window.Forensics?.mount(content); return; }
     if (next === "journeys") { empty.hidden = true; content.hidden = false; await window.Journeys.render(content); return; }
     empty.hidden = workspaceScope() === "case" || state.loaded || next === "evidence" || (next === "sources" && sourceList.length > 0);
     content.hidden = !empty.hidden;
@@ -859,6 +861,7 @@
     timeline.restore({ range: { start: start - pad, end: end + pad }, history: [] });
   }
   window.Workspace = {
+    openPaths: (paths, merge = state.loaded) => openFiles(false, merge, paths),
     loaded, showPage, saveEvent, applyFilters, applyRange, contextAround, search, sourceKey, focusTimeline, syncZone, renderCompare,
     overview: () => getOverview(),
     openItem: itemId => { const c=activeCase(), matches=typeof itemId === "object" && window.CaseEvidence?.active === true ? [window.CaseEvidenceItems.resolve(c,itemId)].filter(value=>value.state === "unique").map(value=>value.item) : (c?.items||[]).filter(item=>item.id===itemId);if(matches.length !== 1){toast("A associação está ausente ou é ambígua. Abra o item desejado em Evidências.","info");return;}if(savedRecordCount(matches[0]))return openSavedRecord(matches[0]); },

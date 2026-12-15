@@ -1383,6 +1383,7 @@ if (window.CaseEvidence && !window.__mockNativeCaseBootstrapEnabled) window.Case
   const delay = (ms) => new Promise((r) => setTimeout(r, ms));
   const listeners = {};
   const emitMock = (name, payload) => (listeners[name] || []).forEach((cb) => cb({ payload }));
+  window.__mockEmitProgress = (payload) => emitMock("operation-progress", payload);
   // dispara o evento de mudança de estado via MCP (teste do live-refresh):
   // window.__mockMcpEmit("source" | "cases" | "codes" | "derived" | "ts_config" | "formats")
   window.__mockMcpEmit = (kind) => {
@@ -1412,6 +1413,9 @@ if (window.CaseEvidence && !window.__mockNativeCaseBootstrapEnabled) window.Case
         window.__mockCommandCalls ||= {};
         window.__mockCommandCalls[cmd] = (window.__mockCommandCalls[cmd] || 0) + 1;
         const h = handlers[cmd];
+        if (!h && cmd.startsWith("forensic_")) {
+          try { return await (await import("/__mock-forensics__.js")).invoke(cmd, args); } catch (error) { return Promise.reject(String(error)); }
+        }
         if (!h) return Promise.reject(`mock: comando não implementado: ${cmd}`);
         if (cmd === "analysis_field_text" || cmd === "event_detail" || cmd === "java_trace_detail") {
           if ((cmd === "event_detail" || cmd === "java_trace_detail") && args.caseEvents != null) return Promise.reject("ANALYSIS_DETAIL_ADMISSION: Sincronize as evidências do Caso antes de abrir o detalhe.");

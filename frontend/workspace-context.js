@@ -25,7 +25,7 @@ window.WorkspaceContext = (() => {
     snapshot.security = { minimumEvidence: integer(security.minimumEvidence, 5, 1, 5), tacticFilter: typeof security.tacticFilter === "string" && security.tacticFilter.length <= 100 ? security.tacticFilter : null, shownEpisodes: integer(security.shownEpisodes, 3, 3, 500) };
     // Pages that were removed open where their features now live.
     const migrated = { text: "file-viewer", regex: "explore", maps: "extraction" }[input.page] ?? input.page;
-    snapshot.page = ["summary", "compromises", "timeline", "case-timeline", "case-trails", "journeys", "explore", "sql", "extraction", "processes", "compare", "evidence", "sources", "connections", "import", "file-viewer"].includes(migrated) ? migrated : "summary";
+    snapshot.page = ["summary", "compromises", "timeline", "case-timeline", "case-trails", "journeys", "explore", "sql", "extraction", "processes", "compare", "evidence", "sources", "connections", "import", "forensics", "file-viewer"].includes(migrated) ? migrated : "summary";
     snapshot.localExplorer = window.LocalExplorer?.sanitize(input.localExplorer);
     const v = snapshot.values;
     v.filters = validFilters(values.filters); v.quick = typeof values.quick === "string" ? values.quick : "";

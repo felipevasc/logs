@@ -86,7 +86,7 @@ test("Explorar keeps Eventos, SQL and Processos; text and regex pages are gone",
   assert.ok(workspace.includes('["explore","fa-table","Eventos"],["sql","fa-database","SQL"],["processes","fa-code-branch","Processos"]'));
   assert.ok(!workspace.includes('"Texto"]') && !workspace.includes('"Regex"]'));
   assert.ok(workspace.includes('"file-viewer": "Visualizar arquivos"'));
-  assert.ok(workspace.includes('"log-split", "file-viewer", "extraction"])'));
+  assert.ok(workspace.includes('"log-split", "forensics", "file-viewer", "extraction"])'));
   assert.ok(workspace.includes("LocalExplorer?.pages.has(next)"));
 });
 test("saved pages that no longer exist reopen where their features now live", () => {

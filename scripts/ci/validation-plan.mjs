@@ -21,6 +21,7 @@ const affected = [
   [/^frontend\/(?:local-explorer|local-native|file-viewer)\.(?:js|css)$/, ['test-local-explorer.mjs']],
   [/^frontend\/(?:regex-|event-pattern-search|event-context|field-extraction)/, ['test-regex-workbench.mjs']],
   [/^frontend\/resources\.(?:js|css)$/, ['test-resources.mjs']],
+  [/^frontend\/forensics\.(?:js|css)$/, ['test-forensics.mjs']],
   [/^frontend\/value-inspector\.js$/, ['test-value-inspector.mjs']],
   [/^frontend\/(?:analysis-|discovery|event-insights)/, ['test-analysis-workbench.mjs', 'test-discovery.mjs']],
   [/^frontend\/(?:canonical-fields|detail-fields|entity-menu|query-|field-transform)/, ['test-field-transform.mjs', 'test-canonical-field-actions.mjs']],

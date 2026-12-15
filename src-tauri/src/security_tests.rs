@@ -1296,10 +1296,13 @@ fn security_absence_requires_complete_explicit_source_coverage() {
 fn security_disk_pages_preserve_levels_members_and_universe() {
     let events = chains().remove(0).1;
     let rules = detections::builtin_ruleset().unwrap();
-    let settings = Settings {
+    let mut settings = Settings {
         threats: false,
         ..Default::default()
     };
+    // Only the stored path runs local learning, and its model revision is part
+    // of that analysis identity; compare the two paths without it.
+    settings.investigation.learning.enabled = false;
     let inputs = detections::Inputs {
         rules: &rules,
         settings: &settings,

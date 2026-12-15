@@ -107,6 +107,7 @@ mod java_stacktrace;
 mod journeys;
 mod operational;
 mod artifacts;
+mod forensics;
 mod mcp;
 mod model;
 mod operations;
@@ -243,11 +244,31 @@ pub(crate) fn base_config_dir() -> PathBuf {
     if let Some(path) = std::env::var_os("LOGINSIGHT_DATA_DIR") {
         return PathBuf::from(path);
     }
+    default_config_dir()
+}
+
+#[cfg(not(test))]
+fn default_config_dir() -> PathBuf {
     #[cfg(windows)]
     let base = std::env::var("APPDATA").unwrap_or_else(|_| ".".into());
     #[cfg(not(windows))]
     let base = std::env::var("HOME").unwrap_or_else(|_| ".".into());
     PathBuf::from(base).join("LogInsight")
+}
+
+/// Unit tests never read or write the user's real profile (settings, cases,
+/// local learning): each test process gets its own data folder.
+#[cfg(test)]
+fn default_config_dir() -> PathBuf {
+    static DIR: std::sync::OnceLock<PathBuf> = std::sync::OnceLock::new();
+    DIR.get_or_init(|| {
+        tempfile::Builder::new()
+            .prefix("loginsight-test-data-")
+            .tempdir()
+            .expect("test data folder")
+            .keep()
+    })
+    .clone()
 }
 
 /// Move trabalho pesado para uma thread blocking do runtime, mantendo os
@@ -2379,6 +2400,25 @@ pub fn run() {
             remote::remote_import,
             remote_filter::remote_filter_preview,
             timeline_export::export_timeline,
+            forensics::session::forensic_open,
+            forensics::session::forensic_overview,
+            forensics::session::forensic_close,
+            forensics::session::forensic_filesystem,
+            forensics::session::forensic_list,
+            forensics::session::forensic_find,
+            forensics::session::forensic_stat,
+            forensics::session::forensic_hash,
+            forensics::session::forensic_verify,
+            forensics::session::forensic_choose_output,
+            forensics::session::forensic_extract,
+            forensics::session::forensic_triage,
+            forensics::session::forensic_collect,
+            forensics::session::forensic_carve,
+            forensics::session::forensic_registry,
+            forensics::session::forensic_memory,
+            forensics::session::forensic_memory_scan,
+            forensics::session::forensic_memory_export,
+            forensics::session::forensic_read,
             log_split::split_choose_input,
             log_split::split_inspect,
             log_split::split_choose_output,

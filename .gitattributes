@@ -6,3 +6,5 @@
 *.html text eol=lf
 # Keep upstream browser bundles intact, including whitespace in license notices.
 frontend/vendor/** -text -whitespace
+*.sh text eol=lf
+*.py text eol=lf

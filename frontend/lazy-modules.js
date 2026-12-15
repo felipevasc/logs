@@ -5,6 +5,7 @@ window.LazyModules = (() => {
   const groups = {
     extraction: ["extraction-model.js", "columns-engine.js", "columns.js", "extraction.js"],
     "log-split": ["log-split.js"],
+    forensics: ["forensics.js"],
   };
   const loading = new Map();
   const present = src => [...document.scripts].some(s => s.getAttribute("src") === src);

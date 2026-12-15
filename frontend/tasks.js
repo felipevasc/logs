@@ -49,7 +49,7 @@ window.Tasks = (() => {
   WHAT.case_evidence_timeline = "Cronologia das evidências preservadas";
   WHAT.case_evidence_find_members = "Identificando ocorrências preservadas";
   const ZONES = { analysis: "Análise", case: "Caso", structure: "Estrutura" };
-  const PAGES = { "log-split": "Separar logs", summary: "Resumo", compromises: "Comprometimentos", evidence: "Evidências", sources: "Arquivos", connections: "Conexões", import: "Abrir logs", "case-timeline": "Linha do tempo", "case-trails": "Trilhas", journeys: "Possíveis trilhas" };
+  const PAGES = { "log-split": "Separar logs", forensics: "Imagens e memória", summary: "Resumo", compromises: "Comprometimentos", evidence: "Evidências", sources: "Arquivos", connections: "Conexões", import: "Abrir logs", "case-timeline": "Linha do tempo", "case-trails": "Trilhas", journeys: "Possíveis trilhas" };
   const TABS = { table: "Registros", group: "Resumir", dashboard: "Descobrir", cube: "Cruzar dados" };
   Object.assign(PAGES, { "file-viewer": "Visualizar arquivos", extraction: "Extração e normalização", sql: "SQL", processes: "Processos" });
   const VISIBLE_AFTER = 300;
@@ -62,6 +62,12 @@ window.Tasks = (() => {
   for (const command of ["split_run", "split_preview", "split_recover"]) named.add(command);
   for (const command of ["split_choose_input", "split_choose_output", "split_inspect", "split_pending"]) QUIET.add(command);
   Object.assign(WHAT, { split_run: "Separando o log", split_preview: "Testando a separação", split_recover: "Retomando a separação" });
+  // Imagens e memória: long readings are cancellable; pickers and browsing are bookkeeping.
+  const forensicWork = { forensic_filesystem: "Lendo o sistema de arquivos", forensic_find: "Procurando na imagem", forensic_hash: "Calculando hashes", forensic_verify: "Verificando a integridade da imagem", forensic_extract: "Extraindo arquivos da imagem", forensic_triage: "Triagem da imagem", forensic_collect: "Coletando todos os logs da imagem", forensic_carve: "Recuperando dados por assinatura", forensic_memory: "Analisando a memória", forensic_memory_scan: "Procurando indicadores na memória", forensic_memory_export: "Gerando eventos da memória" };
+  for (const command of Object.keys(forensicWork)) named.add(command);
+  for (const command of ["forensic_extract", "forensic_triage", "forensic_collect", "forensic_carve", "forensic_memory_export"]) committedWork.add(command);
+  for (const command of ["forensic_open", "forensic_overview", "forensic_close", "forensic_list", "forensic_stat", "forensic_choose_output", "forensic_registry", "forensic_read"]) QUIET.add(command);
+  Object.assign(WHAT, forensicWork);
   for (const command of ["investigation_page", "investigation_profile_train", "investigation_narrative_review"]) named.add(command);
   named.add("investigation_learning"); WHAT.investigation_learning = "Atualizando aprendizado local";
   for (const command of ["investigation_proposal_evaluate", "investigation_proposal_accept"]) named.add(command);

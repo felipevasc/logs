@@ -13,7 +13,7 @@ async function check(directory) {
     if (entry.isDirectory()) { await check(path); continue; }
     if (!/\.(?:js|mjs|cjs)$/.test(path)) continue;
     const source = await readFile(path);
-    const module = path.endsWith(".mjs") || ["mock-case-images.js", "mock-threats.js"].includes(entry.name);
+    const module = path.endsWith(".mjs") || ["mock-case-images.js", "mock-threats.js", "mock-forensics.js"].includes(entry.name);
     const result = spawnSync(process.execPath, ["--check", `--input-type=${module ? "module" : "commonjs"}`], {
       input: source, encoding: "utf8",
     });
