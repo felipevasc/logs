@@ -21,8 +21,14 @@ window.Forensics = (() => {
     triage: { options: { logs: true, artifacts: true, deleted: true, timeline: "focused", usn: true }, result: null },
     insights: { show: "relevant", kind: "" }, collect: { carve: true, last: null },
     memory: { view: null, indicators: null, pid: null, filter: "", kind: "", common: false, flaggedOnly: false, export: null },
+    inventory: { view: null, open: null, kind: "", filter: "" },
     verify: null, running: null, progress: null, error: "", analysis: [],
+    // Evidence opened from inside other evidence: the page state of each one above.
+    stack: [],
   };
+  // What belongs to one piece of evidence (saved while one found inside it is open).
+  const SESSION_KEYS = ["s", "tab", "fs", "vol", "listing", "detail", "selection", "registry", "hives", "verify", "find", "deleted", "carve", "triage", "collect", "insights", "memory", "inventory"];
+  const OPEN_LABEL = { memory: "Abrir a memória aqui", disk: "Abrir a imagem aqui" };
   const fmtBytes = n => n == null ? "—" : n >= 1024 ** 4 ? `${(n / 1024 ** 4).toLocaleString("pt-BR", { maximumFractionDigits: 2 })} TB` : n >= 1024 ** 3 ? `${(n / 1024 ** 3).toLocaleString("pt-BR", { maximumFractionDigits: 1 })} GB` : n >= 1024 ** 2 ? `${(n / 1024 ** 2).toLocaleString("pt-BR", { maximumFractionDigits: 1 })} MB` : n >= 1024 ? `${fmtNum(Math.ceil(n / 1024))} KB` : `${fmtNum(n)} B`;
   const time = iso => {
     if (!iso) return "";
@@ -34,33 +40,58 @@ window.Forensics = (() => {
   const badge = r => { const x = RECOVERY[r]; return x ? `<span class="fx-badge ${x[1]}" title="${esc(x[2])}">${esc(x[0])}</span>` : ""; };
   const busy = () => !!ui.running;
   const dis = (cond = true) => (busy() || !cond) ? " disabled" : "";
-  const icon = e => e.dir ? (e.deleted ? "fa-folder-minus" : "fa-folder") : /\.(evtx|log|txt|jsonl)$/i.test(e.name) ? "fa-file-lines" : /\.(exe|dll|sys|ps1|bat|vbs|js|hta)$/i.test(e.name) ? "fa-file-code" : "fa-file";
+  const icon = e => e.dir ? `fas ${e.deleted ? "fa-folder-minus" : "fa-folder"}` : e.kind?.icon || (/\.(evtx|log|txt|jsonl)$/i.test(e.name) ? "fas fa-file-lines" : /\.(exe|dll|sys|ps1|bat|vbs|js|hta)$/i.test(e.name) ? "fas fa-file-code" : "fas fa-file");
+  const logical = () => !!ui.s?.logical;
+  const kindLabel = k => k ? [k.label, k.detail].filter(Boolean).join(" · ") : "";
+  const alertBadges = k => (k?.alerts || []).map(a => `<span class="fx-badge bad" title="${esc(a)}"><i class="fas fa-triangle-exclamation"></i> atenção</span>`).join("");
 
   // ------------------------------------------------------------------ rendering
   function opener() {
     return `<section class="ws-card"><div class="fx-empty"><i class="fas fa-hard-drive" aria-hidden="true"></i><div>
       <strong>Examine uma imagem de disco ou uma cópia da memória, sem alterar nada.</strong>
-      <p>Imagens E01 (inclusive em vários segmentos), VHD/VHDX, VMDK (esparso, stream e flat), qcow2 e brutas (.dd, .raw, .img, .001). Partições MBR, GPT e LVM; NTFS, FAT, exFAT e ext2/3/4, com arquivos apagados e estimativa de recuperação. Memória: crash dumps do Windows, LiME, núcleos ELF, minidumps e cópias brutas.</p>
+      <p>Imagens E01 (inclusive em vários segmentos), VHD/VHDX, VMDK (esparso, stream e flat), qcow2 e brutas (.dd, .raw, .img, .001). Imagens lógicas AD1 do FTK (com os hashes de cada arquivo). Partições MBR, GPT e LVM; NTFS, FAT, exFAT e ext2/3/4, com arquivos apagados e estimativa de recuperação. O que estiver dentro (outra imagem, uma cópia da memória) abre aqui mesmo. Memória: crash dumps do Windows, LiME, núcleos ELF, minidumps e cópias brutas.</p>
       <div class="fx-actions"><button type="button" class="btn primary" data-act="open" data-kind="disk"${dis()}><i class="fas fa-compact-disc"></i> Abrir imagem de disco…</button><button type="button" class="btn ghost" data-act="open" data-kind="memory"${dis()}><i class="fas fa-memory"></i> Abrir cópia da memória…</button></div>
     </div></div></section>`;
   }
 
+  function verifyBox(v) {
+    if (!v) return "";
+    const f = v.files;
+    if (f) {
+      const good = f.checked > 0 && !f.failed;
+      const list = [...f.mismatched.map(p => `${p}: conteúdo diferente do hash gravado`), ...f.unreadable];
+      return `<div class="fx-verify ${good ? "good" : f.failed ? "bad" : ""}"><i class="fas ${good ? "fa-circle-check" : f.failed ? "fa-triangle-exclamation" : "fa-fingerprint"}"></i><div><strong>${f.checked ? (f.failed ? `${fmtNum(f.failed)} de ${fmtNum(f.checked)} arquivos NÃO conferem com o hash gravado na aquisição` : `Os ${fmtNum(f.checked)} arquivos conferem com o MD5/SHA-1 gravado na aquisição`) : "Nenhum arquivo traz hash da aquisição"}</strong>
+        <small>${fmtBytes(f.bytes)} lidos e conferidos${f.withoutHash ? ` · ${fmtNum(f.withoutHash)} sem hash gravado` : ""}. Hashes do arquivo da imagem (para a cadeia de custódia):</small>${v.computed.map(([k, h]) => `<code>${esc(k)} ${esc(h)}</code>`).join("")}
+        ${list.length ? `<details class="fx-meta"><summary>Arquivos com problema (${fmtNum(list.length)})</summary><ul class="fx-list">${list.map(x => `<li>${esc(x)}</li>`).join("")}</ul></details>` : ""}</div></div>`;
+    }
+    return `<div class="fx-verify ${v.matches === true ? "good" : v.matches === false ? "bad" : ""}"><i class="fas ${v.matches === true ? "fa-circle-check" : v.matches === false ? "fa-triangle-exclamation" : "fa-fingerprint"}"></i><div><strong>${v.matches === true ? "A imagem confere com o hash gravado na aquisição" : v.matches === false ? "A imagem NÃO confere com o hash gravado na aquisição" : "Hashes calculados (a imagem não traz hash de aquisição)"}</strong>${v.computed.map(([k, h]) => `<code>${esc(k)} ${esc(h)}</code>`).join("")}</div></div>`;
+  }
+
+  // Where this evidence was found: the evidence above it, each one a way back.
+  function chain() {
+    if (!ui.stack.length) return "";
+    const steps = ui.stack.map((saved, i) => `<button type="button" class="btn ghost small" data-act="back" data-depth="${i}"${dis()} title="${esc(saved.s.display || saved.s.path)}"><i class="fas ${saved.s.kind === "memory" ? "fa-memory" : saved.s.logical ? "fa-box-archive" : "fa-compact-disc"}"></i> ${esc(saved.s.name)}</button>`);
+    return `<nav class="fx-chain" aria-label="Evidência aberta de dentro de outra">${steps.join('<i class="fas fa-chevron-right"></i>')}<i class="fas fa-chevron-right"></i><span><i class="fas ${ui.s.kind === "memory" ? "fa-memory" : "fa-compact-disc"}"></i> ${esc(ui.s.name)}</span></nav>`;
+  }
+
   function header() {
     const s = ui.s, c = s.container, m = s.memory;
-    const facts = [["Arquivo", `<span title="${esc(s.path)}">${esc(s.name)}</span>`], ["Formato", esc(c?.format || m?.format || "")], [s.kind === "memory" ? "Memória capturada" : "Tamanho da mídia", fmtBytes(s.kind === "memory" ? m.size : s.size)]];
+    const where = s.display || s.path;
+    const facts = [["Arquivo", `<span title="${esc(where)}">${esc(s.name)}</span>`], ["Formato", esc(c?.format || m?.format || "")], [s.kind === "memory" ? "Memória capturada" : s.logical ? "Tamanho da imagem" : "Tamanho da mídia", fmtBytes(s.kind === "memory" ? m.size : s.size)]];
+    if (s.parent) facts.unshift(["Encontrado em", `<span title="${esc(where)}">${esc(ui.stack.at(-1)?.s.name || "outra evidência")}</span>`]);
     if (c?.segments?.length > 1) facts.push(["Segmentos", fmtNum(c.segments.length)]);
-    if (c && s.kind === "disk") facts.push(["Volumes", `${fmtNum(s.volumes.length)}${readable().length ? ` · ${fmtNum(readable().length)} navegáveis` : ""}`]);
+    if (c && s.kind === "disk" && !s.logical) facts.push(["Volumes", `${fmtNum(s.volumes.length)}${readable().length ? ` · ${fmtNum(readable().length)} navegáveis` : ""}`]);
+    if (s.logical) { const f = ui.fs[readable()[0]?.index]; if (f) facts.push(["Itens", `${fmtNum(f.entries)}`]); }
     if (m?.ranges > 1) facts.push(["Faixas de memória", fmtNum(m.ranges)]);
     const meta = [...(c?.metadata || []), ...(m?.details || [])];
     const warnings = [...(c?.warnings || []), ...(m?.warnings || [])];
-    const v = ui.verify;
-    const verify = v ? `<div class="fx-verify ${v.matches === true ? "good" : v.matches === false ? "bad" : ""}"><i class="fas ${v.matches === true ? "fa-circle-check" : v.matches === false ? "fa-triangle-exclamation" : "fa-fingerprint"}"></i><div><strong>${v.matches === true ? "A imagem confere com o hash gravado na aquisição" : v.matches === false ? "A imagem NÃO confere com o hash gravado na aquisição" : "Hashes calculados (a imagem não traz hash de aquisição)"}</strong>${v.computed.map(([k, h]) => `<code>${esc(k)} ${esc(h)}</code>`).join("")}</div></div>` : "";
-    return `<section class="ws-card"><div class="card-heading"><h2><i class="fas ${s.kind === "memory" ? "fa-memory" : "fa-compact-disc"}"></i> ${esc(s.name)}</h2>
-      <div class="fx-actions"><button type="button" class="btn ghost small" data-act="verify"${dis()} title="Lê a mídia inteira e calcula MD5, SHA-1 e SHA-256; compara com o hash gravado no E01"><i class="fas fa-fingerprint"></i> Verificar integridade</button><button type="button" class="btn ghost small" data-act="close"${dis()}><i class="fas fa-xmark"></i> Fechar</button></div></div>
+    const verifyTitle = s.logical ? "Lê cada arquivo e confere com o MD5/SHA-1 gravado pelo FTK na aquisição; calcula os hashes do arquivo da imagem" : "Lê a mídia inteira e calcula MD5, SHA-1 e SHA-256; compara com o hash gravado no E01";
+    return `<section class="ws-card">${chain()}<div class="card-heading"><h2><i class="fas ${s.kind === "memory" ? "fa-memory" : s.logical ? "fa-box-archive" : "fa-compact-disc"}"></i> ${esc(s.name)}</h2>
+      <div class="fx-actions"><button type="button" class="btn ghost small" data-act="verify"${dis()} title="${esc(verifyTitle)}"><i class="fas fa-fingerprint"></i> Verificar integridade</button>${s.parent ? `<button type="button" class="btn ghost small" data-act="back"${dis()} title="Fecha esta evidência e volta para ${esc(ui.stack.at(-1)?.s.name || "a anterior")}"><i class="fas fa-arrow-left"></i> Voltar</button>` : `<button type="button" class="btn ghost small" data-act="close"${dis()}><i class="fas fa-xmark"></i> Fechar</button>`}</div></div>
       <div class="fx-body"><dl class="fx-facts">${facts.map(([k, val]) => `<div><dt>${esc(k)}</dt><dd>${val}</dd></div>`).join("")}</dl>
       ${meta.length ? `<details class="fx-meta"><summary>Dados da aquisição e do sistema (${meta.length})</summary><dl class="fx-kv">${meta.map(([k, val]) => `<dt>${esc(k)}</dt><dd>${esc(val)}</dd>`).join("")}${(c?.storedHashes || []).map(([k, h]) => `<dt>${esc(k)} gravado</dt><dd><code>${esc(h)}</code></dd>`).join("")}</dl></details>` : ""}
       ${warnings.map(w => `<p class="notice">${esc(w)}</p>`).join("")}
-      ${verify}
+      ${verifyBox(ui.verify)}
       <div class="fx-output"><span><i class="fas fa-folder-tree"></i> Pasta de trabalho</span><code title="${esc(s.output || "")}">${esc(s.output || "não escolhida: escolha antes de extrair, recuperar ou gerar eventos")}</code><button type="button" class="btn ${s.output ? "ghost" : "primary"} small" data-act="output"${dis()}>${s.output ? "Alterar…" : "Escolher pasta…"}</button></div>
       ${ui.analysis.length ? `<div class="fx-send"><i class="fas fa-arrow-right-to-bracket"></i><span><strong>${fmtNum(ui.analysis.length)} arquivo(s) prontos para a Análise</strong><small>Logs extraídos, recuperados e eventos gerados (artefatos, apagados, linha do tempo, memória).</small></span><button type="button" class="btn primary small" data-act="send"${dis()}>Levar para a Análise</button></div>` : ""}
       </div></section>`;
@@ -69,7 +100,9 @@ window.Forensics = (() => {
   function tabs() {
     const list = ui.s.kind === "memory"
       ? [["overview", "Visão geral", "fa-gauge"], ["processes", "Processos", "fa-sitemap"], ["indicators", "Indicadores", "fa-crosshairs"], ["carve", "Logs na memória", "fa-wand-magic-sparkles"]]
-      : [["overview", "Triagem", "fa-gauge"], ["insights", "Conclusões", "fa-lightbulb"], ["files", "Arquivos", "fa-folder-open"], ["deleted", "Apagados", "fa-trash-arrow-up"], ["registry", "Registro", "fa-sitemap"], ["carve", "Recuperação", "fa-wand-magic-sparkles"]];
+      : logical()
+        ? [["content", "Conteúdo", "fa-shapes"], ["files", "Arquivos", "fa-folder-open"], ["overview", "Triagem", "fa-bolt"], ["insights", "Conclusões", "fa-lightbulb"], ["registry", "Registro", "fa-sitemap"]]
+        : [["overview", "Triagem", "fa-gauge"], ["insights", "Conclusões", "fa-lightbulb"], ["content", "Conteúdo", "fa-shapes"], ["files", "Arquivos", "fa-folder-open"], ["deleted", "Apagados", "fa-trash-arrow-up"], ["registry", "Registro", "fa-sitemap"], ["carve", "Recuperação", "fa-wand-magic-sparkles"]];
     return `<div class="seg fx-tabs" role="tablist">${list.map(([id, label, ic]) => `<button type="button" class="seg-btn${ui.tab === id ? " active" : ""}" data-tab="${id}" role="tab" aria-selected="${ui.tab === id}"><i class="fas ${ic}"></i> ${esc(label)}</button>`).join("")}</div>`;
   }
 
@@ -142,8 +175,8 @@ window.Forensics = (() => {
     const free = Object.values(ui.fs).reduce((a, f) => a + (f.freeBytes || 0), 0) + (ui.s.gaps || []).reduce((a, g) => a + g[1], 0);
     const last = ui.collect.last;
     return `<section class="ws-card"><div class="fx-body fx-collect"><div><h2><i class="fas fa-layer-group"></i> Coletar tudo e levar para a Análise</h2>
-      <p class="fx-hint">Um clique: triagem completa (logs em uso e apagados ainda recuperáveis, artefatos, diário USN), logs reconstituídos do espaço livre e de fora das partições, conclusões, e abre tudo na Análise.</p>
-      <label class="fx-check"><input type="checkbox" data-collect-carve${ui.collect.carve ? " checked" : ""}> Procurar também logs no espaço livre${free ? ` (${fmtBytes(free)} para ler)` : ""}</label>
+      <p class="fx-hint">${logical() ? "Um clique: extrai os logs e o que a Análise lê (EVTX, logs de texto, Prefetch…), lê os artefatos coletados (registro, Lixeira, atalhos, históricos), tira as conclusões e abre tudo na Análise." : "Um clique: triagem completa (logs em uso e apagados ainda recuperáveis, artefatos, diário USN), logs reconstituídos do espaço livre e de fora das partições, conclusões, e abre tudo na Análise."}</p>
+      ${logical() ? "" : `<label class="fx-check"><input type="checkbox" data-collect-carve${ui.collect.carve ? " checked" : ""}> Procurar também logs no espaço livre${free ? ` (${fmtBytes(free)} para ler)` : ""}</label>`}
       ${last ? `<p class="fx-hint">Última coleta: ${fmtNum(last.analysis.length)} arquivo(s)${last.carved ? `, ${fmtNum(last.carved)} reconstituídos de ${fmtBytes(last.scanned)} lidos` : ""}.</p>` : ""}</div>
       <div class="fx-actions"><button type="button" class="btn primary" data-act="collect"${dis(ui.s.output)}><i class="fas fa-layer-group"></i> Coletar tudo</button>${ui.s.output ? "" : `<span class="fx-hint">Escolha a pasta de trabalho primeiro.</span>`}</div></div></section>`;
   }
@@ -211,21 +244,69 @@ window.Forensics = (() => {
     return windowCard(i.window) + signalsCard(i.signals) + storiesCard(i) + pathsCard(i.paths) + logs;
   }
 
+  // ---------------------------------------------------------- content inventory
+  const kindOf = id => ui.inventory.view?.kinds?.[id] || { id, label: id, icon: "fas fa-file" };
+  const itemButtons = it => {
+    const k = kindOf(it.kind);
+    return `${k.open ? `<button type="button" class="btn primary small" data-act="open-inner" data-volume="${it.volume}" data-id="${esc(it.id)}" data-kind="${esc(k.open)}"${dis()}><i class="fas ${k.open === "memory" ? "fa-memory" : "fa-compact-disc"}"></i> Abrir aqui</button>` : ""}<button type="button" class="btn ghost small" data-act="ins-open" data-volume="${it.volume}" data-id="${esc(it.id)}" data-parent="${esc(it.parent ?? "")}"${dis()} title="Mostra no Arquivos"><i class="fas fa-folder-open"></i></button><button type="button" class="btn ghost small" data-act="extract-item" data-volume="${it.volume}" data-id="${esc(it.id)}"${dis()} title="Extrair"><i class="fas fa-file-export"></i></button>${k.analysis ? `<button type="button" class="btn ghost small" data-act="send-item" data-volume="${it.volume}" data-id="${esc(it.id)}"${dis()} title="Extrair e abrir na Análise"><i class="fas fa-arrow-right-to-bracket"></i></button>` : ""}`;
+  };
+  const itemRow = (it, why = "") => `<tr${it.alerts?.length ? ' class="fx-flag"' : ""}><td><div class="fx-name"><i class="${esc(kindOf(it.kind).icon)}"></i> <span title="${esc(it.path)}">${esc(it.path)}</span></div>${why}</td><td class="fx-type">${esc(kindOf(it.kind).label)}${it.detail ? `<div class="fx-hint">${esc(it.detail)}</div>` : ""}</td><td class="num">${fmtBytes(it.size)}</td><td class="fx-when">${time(it.modified)}</td><td><span class="fx-actions fx-row-actions">${itemButtons(it)}</span></td></tr>`;
+
+  function groupList(g) {
+    const f = ui.inventory, q = f.filter.toLowerCase();
+    const items = g.items.filter(it => (!f.kind || it.kind === f.kind) && (!q || it.path.toLowerCase().includes(q)));
+    const kinds = g.kinds.length > 1 ? `<select data-inv-kind><option value="">Todos os tipos (${fmtNum(g.count)})</option>${g.kinds.map(k => `<option value="${esc(k.id)}"${f.kind === k.id ? " selected" : ""}>${esc(kindOf(k.id).label)} (${fmtNum(k.count)})</option>`).join("")}</select>` : "";
+    const sel = f.kind ? g.kinds.find(k => k.id === f.kind) : null;
+    const selKind = sel ? kindOf(sel.id) : null;
+    return `<section class="ws-card fx-group-list"><div class="card-heading"><h2><i class="${esc(g.icon)}"></i> ${esc(g.label)}</h2><div class="fx-actions"><button type="button" class="btn ghost small" data-act="inv-close"><i class="fas fa-xmark"></i></button></div></div>
+      <div class="fx-toolbar">${kinds}<input type="search" data-inv-filter placeholder="Filtrar por caminho" value="${esc(f.filter)}">
+        ${sel ? `<button type="button" class="btn ghost small" data-act="kind-extract" data-kind="${esc(sel.id)}"${dis()}><i class="fas fa-file-export"></i> Extrair os ${fmtNum(sel.count)} (${esc(selKind.label)})</button>${selKind.analysis ? `<button type="button" class="btn ghost small" data-act="kind-send" data-kind="${esc(sel.id)}"${dis()}><i class="fas fa-arrow-right-to-bracket"></i> Enviar à Análise</button>` : ""}` : ""}</div>
+      <div class="fx-scroll fx-tall"><table class="ws-table fx-dense"><thead><tr><th>Caminho</th><th>Tipo</th><th class="num">Tamanho</th><th>Modificado</th><th></th></tr></thead><tbody>${items.slice(0, 3000).map(it => itemRow(it)).join("") || `<tr><td colspan="5">Nada com este filtro.</td></tr>`}</tbody></table></div>
+      <p class="fx-hint fx-pad">${fmtNum(items.length)} de ${fmtNum(g.count)}${g.truncated ? ` · a lista mostra os primeiros ${fmtNum(g.items.length)}; “Extrair todos” inclui todos` : ""}</p></section>`;
+  }
+
+  function contentTab() {
+    const inv = ui.inventory.view;
+    if (!readable().length) return `<p class="notice">Nenhum volume navegável nesta imagem.</p>`;
+    if (!inv) return `<section class="ws-card"><div class="fx-body"><p class="fx-hint">Identifica cada arquivo pelo nome e pelo conteúdo (assinatura e cabeçalho, não só a extensão) e agrupa: cópias da memória e imagens de disco (que abrem aqui mesmo), logs que a Análise lê, artefatos do sistema, registro, executáveis e scripts, chaves, documentos… Aponta o que merece atenção, como um programa com extensão de foto ou uma nota de resgate.</p><div class="fx-actions"><button type="button" class="btn primary" data-act="inventory"${dis()}><i class="fas fa-shapes"></i> Identificar o conteúdo</button></div></div></section>`;
+    const analysisKinds = Object.values(inv.kinds).filter(k => k.analysis).map(k => k.id);
+    const readableCount = inv.groups.reduce((a, g) => a + g.analysis, 0);
+    const open = inv.groups.find(g => g.id === ui.inventory.open);
+    const summary = `<section class="ws-card"><div class="card-heading"><h2><i class="fas fa-shapes"></i> O que há ${logical() ? "nesta coleta" : "nesta imagem"}</h2><div class="fx-actions"><button type="button" class="btn ghost small" data-act="inventory" data-refresh="1"${dis()} title="Lê de novo"><i class="fas fa-rotate"></i></button></div></div><div class="fx-body">
+      <div class="fx-stats"><div><b>${fmtNum(inv.files)}</b><span>arquivos · ${fmtBytes(inv.bytes)}</span></div><div><b>${fmtNum(inv.groups.length)}</b><span>grupos de tipos</span></div><div class="${inv.openable.length ? "good" : ""}"><b>${fmtNum(inv.openableTotal ?? inv.openable.length)}</b><span>evidências dentro (memória, discos)</span></div><div class="${inv.alerts.length ? "bad" : ""}"><b>${fmtNum(inv.alertsTotal ?? inv.alerts.length)}</b><span>merecem atenção</span></div></div>
+      ${inv.partial ? `<p class="fx-hint">Muitos arquivos: só os de nome duvidoso tiveram o início lido (${fmtNum(inv.sniffed)}); os demais foram identificados pela extensão.</p>` : ""}
+      ${inv.notes.map(n => `<p class="notice">${esc(n)}</p>`).join("")}
+      <div class="fx-actions"><button type="button" class="btn primary" data-act="extract-all"${dis()} title="Copia todos os arquivos para a pasta de trabalho, na mesma estrutura de pastas, com cadeia de custódia"><i class="fas fa-file-export"></i> Extrair tudo</button>${readableCount ? `<button type="button" class="btn primary" data-act="send-readable" data-kinds="${esc(analysisKinds.join(","))}"${dis()} title="Extrai os ${fmtNum(readableCount)} arquivos que a Análise lê como estão e abre na Análise"><i class="fas fa-arrow-right-to-bracket"></i> Enviar à Análise o que ela lê (${fmtNum(readableCount)})</button>` : ""}</div></div></section>`;
+    const openable = inv.openable.length ? `<section class="ws-card"><div class="card-heading"><h2><i class="fas fa-box-open"></i> Evidências dentro desta</h2><span>abrem aqui mesmo, sem extrair</span></div><div class="fx-scroll"><table class="ws-table fx-dense"><thead><tr><th>Arquivo</th><th>Tipo</th><th class="num">Tamanho</th><th>Modificado</th><th></th></tr></thead><tbody>${inv.openable.map(it => itemRow(it)).join("")}</tbody></table></div></section>` : "";
+    const alerts = inv.alerts.length ? `<section class="ws-card"><div class="card-heading"><h2><i class="fas fa-triangle-exclamation"></i> Merecem atenção</h2><span>${fmtNum(inv.alertsTotal ?? inv.alerts.length)}${(inv.alertsTotal ?? 0) > inv.alerts.length ? ` · mostrando ${fmtNum(inv.alerts.length)}` : ""}</span></div><div class="fx-scroll${inv.alerts.length > 8 ? " fx-tall" : ""}"><table class="ws-table fx-dense"><thead><tr><th>Arquivo</th><th>Tipo</th><th class="num">Tamanho</th><th>Modificado</th><th></th></tr></thead><tbody>${inv.alerts.map(it => itemRow(it, it.alerts.map(a => `<div class="fx-alert-line"><i class="fas fa-triangle-exclamation"></i> ${esc(a)}</div>`).join(""))).join("")}</tbody></table></div></section>` : "";
+    const groups = `<section class="ws-card"><div class="card-heading"><h2><i class="fas fa-layer-group"></i> Por tipo</h2></div><div class="fx-body"><div class="fx-groups">${inv.groups.map(g => `<article class="fx-group${ui.inventory.open === g.id ? " open" : ""}">
+      <header><i class="${esc(g.icon)}"></i><strong>${esc(g.label)}</strong><span class="fx-muted">${fmtNum(g.count)} · ${fmtBytes(g.bytes)}</span></header>
+      <p class="fx-hint">${esc(g.hint)}</p>
+      <div class="fx-cats">${g.kinds.slice(0, 8).map(k => `<button type="button" class="fx-chip fx-kind" data-act="inv-show" data-group="${esc(g.id)}" data-kind="${esc(k.id)}" title="${esc(kindOf(k.id).label)}: ${fmtBytes(k.bytes)}"><i class="${esc(kindOf(k.id).icon)}"></i> ${esc(kindOf(k.id).label)} <b>${fmtNum(k.count)}</b></button>`).join("")}${g.kinds.length > 8 ? `<span class="fx-chip">+${fmtNum(g.kinds.length - 8)}</span>` : ""}</div>
+      <div class="fx-actions"><button type="button" class="btn ghost small" data-act="inv-show" data-group="${esc(g.id)}"><i class="fas fa-list"></i> Ver</button><button type="button" class="btn ghost small" data-act="group-extract" data-group="${esc(g.id)}"${dis()}><i class="fas fa-file-export"></i> Extrair todos</button>${g.analysis ? `<button type="button" class="btn ghost small" data-act="group-send" data-group="${esc(g.id)}"${dis()} title="Extrai os que a Análise lê e abre na Análise"><i class="fas fa-arrow-right-to-bracket"></i> Enviar à Análise${g.analysis < g.count ? ` (${fmtNum(g.analysis)})` : ""}</button>` : ""}</div></article>`).join("")}</div></div></section>`;
+    return summary + openable + alerts + (open ? groupList(open) : "") + groups;
+  }
+
   // ---------------------------------------------------------- disk: files
   function volumePicker(act) {
     const vols = readable();
     return `<label class="fx-inline">Volume<select data-volume-pick="${act}">${vols.map(v => `<option value="${v.index}"${v.index === ui.vol ? " selected" : ""}>${esc(volName(v))} · ${esc(v.filesystem)}</option>`).join("")}</select></label>`;
   }
 
+  // File tables: the same columns everywhere (no "Origem" in logical images, where it is always AD1).
+  const fileHead = () => `<thead><tr><th></th><th>Nome</th><th>Tipo</th><th class="num">Tamanho</th><th>Modificado</th><th>Criado</th>${logical() ? "" : "<th>Origem</th>"}</tr></thead>`;
+  const fileCols = () => logical() ? 6 : 7;
+
   function entryRow(e, withPath = false) {
     const key = `${ui.vol}:${e.id}`;
     const checked = ui.selection.has(key) ? " checked" : "";
     const flags = (e.flags || []).map(f => `<span class="fx-chip warn">${esc(f)}</span>`).join("");
     const canSelect = !e.dir || !e.deleted;
-    return `<tr class="${e.deleted ? "fx-deleted" : ""}${ui.detail?.entry?.id === e.id ? " selected" : ""}" data-entry="${esc(e.id)}" data-dir="${e.dir}">
+    return `<tr class="${e.deleted ? "fx-deleted" : ""}${ui.detail?.entry?.id === e.id ? " selected" : ""}${e.kind?.alerts?.length ? " fx-flag" : ""}" data-entry="${esc(e.id)}" data-dir="${e.dir}">
       <td class="fx-pick">${canSelect ? `<input type="checkbox" data-select="${esc(e.id)}" data-name="${esc(e.name)}"${checked} aria-label="Selecionar">` : ""}</td>
-      <td><div class="fx-name"><i class="fas ${icon(e)}"></i> <span>${esc(withPath && e.path ? e.path : e.name)}</span> ${e.deleted ? badge(e.recovery) : ""}${flags}</div></td>
-      <td class="num">${e.dir ? "" : fmtBytes(e.size)}</td><td class="fx-when">${time(e.modified)}</td><td class="fx-when">${time(e.created)}</td><td class="fx-muted">${esc(e.origin || "")}</td></tr>`;
+      <td><div class="fx-name"><i class="${icon(e)}"></i> <span>${esc(withPath && e.path ? e.path : e.name)}</span> ${e.deleted ? badge(e.recovery) : ""}${flags}${alertBadges(e.kind)}</div></td>
+      <td class="fx-type" title="${esc(kindLabel(e.kind))}">${e.dir ? "Pasta" : esc(e.kind?.label || "")}</td>
+      <td class="num">${e.dir ? "" : fmtBytes(e.size)}</td><td class="fx-when">${time(e.modified)}</td><td class="fx-when">${time(e.created)}</td>${logical() ? "" : `<td class="fx-muted">${esc(e.origin || "")}</td>`}</tr>`;
   }
 
   function selectionBar() {
@@ -234,21 +315,40 @@ window.Forensics = (() => {
     return `<div class="fx-selection"><span><b>${fmtNum(n)}</b> selecionado(s)</span><button type="button" class="btn primary small" data-act="extract"${dis(ui.s.output)}><i class="fas fa-file-export"></i> Extrair para a pasta de trabalho</button><button type="button" class="btn ghost small" data-act="clearsel">Limpar seleção</button>${ui.s.output ? "" : `<span class="fx-hint">Escolha a pasta de trabalho primeiro.</span>`}</div>`;
   }
 
+  // Hashes computed here next to the ones taken at acquisition (AD1 keeps MD5/SHA-1 per file).
+  function hashCheck(d) {
+    if (!d.hashes) return "";
+    const stored = Object.fromEntries((d.entry.extra || []).filter(([k]) => / gravado$/.test(k)).map(([k, v]) => [k.replace(/ gravado$/, ""), v.toLowerCase()]));
+    const rows = d.hashes.map(([k, h]) => {
+      const was = stored[k];
+      const state = was == null ? "" : was === h.toLowerCase() ? ' <span class="fx-badge good">confere com a aquisição</span>' : ' <span class="fx-badge bad">NÃO confere com a aquisição</span>';
+      return `<dt>${esc(k)}</dt><dd><code>${esc(h)}</code>${state}</dd>`;
+    }).join("");
+    return `<dl class="fx-kv">${rows}</dl>`;
+  }
+
   function detailPanel() {
     const d = ui.detail;
-    if (!d) return `<div class="fx-detail fx-placeholder"><i class="fas fa-arrow-pointer"></i><p>Escolha um arquivo para ver datas, fluxos, conteúdo e estimativa de recuperação.</p></div>`;
-    const e = d.entry;
+    if (!d) return `<div class="fx-detail fx-placeholder"><i class="fas fa-arrow-pointer"></i><p>Escolha um arquivo para ver o tipo, datas, fluxos, conteúdo e estimativa de recuperação.</p></div>`;
+    const e = d.entry, k = d.kind || e.kind;
     const times = [["Criado", e.created], ["Modificado", e.modified], ["Acessado", e.accessed], ["Alterado (metadados)", e.changed]].filter(([, t]) => t);
-    const extra = (e.extra || []).map(([k, v]) => `<dt>${esc(k)}</dt><dd>${/^\d{4}-\d{2}-\d{2}T/.test(v) ? time(v) : esc(v)}</dd>`).join("");
-    const streams = (e.streams || []).length ? `<h4>Fluxos de dados alternativos</h4><ul class="fx-list">${e.streams.map(s => `<li><code>${esc(s.name)}</code> · ${fmtBytes(s.size)} <button type="button" class="btn ghost small" data-act="extract-stream" data-stream="${esc(s.name)}"${dis(ui.s.output)}>Extrair</button></li>`).join("")}</ul>` : "";
-    const hashes = d.hashes ? `<dl class="fx-kv">${d.hashes.map(([k, h]) => `<dt>${esc(k)}</dt><dd><code>${esc(h)}</code></dd>`).join("")}</dl>` : "";
+    const extra = (e.extra || []).map(([key, v]) => `<dt>${esc(key)}</dt><dd>${/^\d{4}-\d{2}-\d{2}T/.test(v) ? time(v) : /^[0-9a-f]{32,64}$/i.test(v) ? `<code>${esc(v)}</code>` : esc(v)}</dd>`).join("");
+    const streams = (e.streams || []).length ? `<h4>Fluxos de dados alternativos</h4><ul class="fx-list">${e.streams.map(st => `<li><code>${esc(st.name)}</code> · ${fmtBytes(st.size)} <button type="button" class="btn ghost small" data-act="extract-stream" data-stream="${esc(st.name)}"${dis(ui.s.output)}>Extrair</button></li>`).join("")}</ul>` : "";
     const rec = e.deleted ? `<div class="fx-recovery">${badge(e.recovery) || ""}<span>${esc(RECOVERY[e.recovery]?.[2] || "Apagado")}</span></div>` : "";
-    return `<div class="fx-detail"><h3><i class="fas ${icon(e)}"></i> ${esc(e.name)}</h3><p class="fx-path" title="${esc(d.path)}">${esc(d.path)}</p>${rec}
-      <dl class="fx-kv"><dt>Tamanho</dt><dd>${fmtBytes(e.size)}${e.size >= 1024 ? ` (${fmtNum(e.size)} bytes)` : ""}</dd>${d.signature ? `<dt>Conteúdo</dt><dd>${esc(d.signature)}</dd>` : ""}${d.artifact ? `<dt>Artefato</dt><dd>${esc(d.artifact)}</dd>` : ""}${e.record != null ? `<dt>Registro/inode</dt><dd>${fmtNum(e.record)}</dd>` : ""}<dt>Origem</dt><dd>${esc(e.origin)}</dd>${times.map(([k, t]) => `<dt>${k}</dt><dd>${time(t)}</dd>`).join("")}${extra}</dl>
+    const type = k && !e.dir ? `<dt>Tipo</dt><dd><i class="${esc(k.icon)}"></i> ${esc(k.label)}${k.detail ? ` · ${esc(k.detail)}` : ""}${k.byContent ? "" : ' <span class="fx-muted" title="O conteúdo não foi lido ou não tem assinatura reconhecível">(pelo nome)</span>'}</dd>` : "";
+    const alerts = (k?.alerts || []).map(a => `<p class="notice fx-alert"><i class="fas fa-triangle-exclamation"></i> ${esc(a)}</p>`).join("");
+    const actions = !e.dir && e.readable ? [
+      k?.open ? `<button type="button" class="btn primary small" data-act="open-inner" data-volume="${ui.vol}" data-id="${esc(e.id)}" data-kind="${esc(k.open)}"${dis()} title="Abre sem extrair: segmentos e discos-pai são procurados ao lado"><i class="fas ${k.open === "memory" ? "fa-memory" : "fa-compact-disc"}"></i> ${OPEN_LABEL[k.open]}</button>` : "",
+      `<button type="button" class="btn ${k?.open ? "ghost" : "primary"} small" data-act="extract-one"${dis()}><i class="fas fa-file-export"></i> Extrair</button>`,
+      k?.analysis ? `<button type="button" class="btn ghost small" data-act="send-one"${dis()} title="Extrai e abre na Análise"><i class="fas fa-arrow-right-to-bracket"></i> Enviar à Análise</button>` : "",
+      `<button type="button" class="btn ghost small" data-act="hash"${dis()}><i class="fas fa-hashtag"></i> Hashes</button>`,
+    ].join("") : e.dir ? `<button type="button" class="btn ghost small" data-act="extract-one"${dis()}><i class="fas fa-file-export"></i> Extrair a pasta</button>` : "";
+    return `<div class="fx-detail"><h3><i class="${icon(k ? { ...e, kind: k } : e)}"></i> ${esc(e.name)}</h3><p class="fx-path" title="${esc(d.path)}">${esc(d.path)}</p>${rec}${alerts}
+      <dl class="fx-kv">${type}<dt>Tamanho</dt><dd>${fmtBytes(e.size)}${e.size >= 1024 ? ` (${fmtNum(e.size)} bytes)` : ""}</dd>${d.signature ? `<dt>Conteúdo</dt><dd>${esc(d.signature)}</dd>` : ""}${d.artifact ? `<dt>Artefato</dt><dd>${esc(d.artifact)}</dd>` : ""}${e.record != null ? `<dt>Registro/inode</dt><dd>${fmtNum(e.record)}</dd>` : ""}<dt>Origem</dt><dd>${esc(e.origin)}</dd>${times.map(([key, t]) => `<dt>${key}</dt><dd>${time(t)}</dd>`).join("")}${extra}</dl>
       ${(e.flags || []).length ? `<div class="fx-cats">${e.flags.map(f => `<span class="fx-chip warn">${esc(f)}</span>`).join("")}</div>` : ""}
       ${streams}
-      <div class="fx-actions">${!e.dir && e.readable ? `<button type="button" class="btn primary small" data-act="extract-one"${dis(ui.s.output)}><i class="fas fa-file-export"></i> Extrair</button><button type="button" class="btn ghost small" data-act="hash"${dis()}><i class="fas fa-hashtag"></i> Hashes</button>` : ""}${d.artifact === "hive" ? `<button type="button" class="btn ghost small" data-act="open-hive"${dis()}><i class="fas fa-sitemap"></i> Abrir no Registro</button>` : ""}</div>
-      ${hashes}
+      <div class="fx-actions">${actions}${d.artifact === "hive" ? `<button type="button" class="btn ghost small" data-act="open-hive"${dis()}><i class="fas fa-sitemap"></i> Abrir no Registro</button>` : ""}</div>
+      ${hashCheck(d)}
       ${d.preview ? `<h4>Início do conteúdo</h4><pre class="fx-preview ${d.previewKind}">${esc(d.preview)}</pre>` : e.deleted && !e.readable ? `<p class="fx-hint">O conteúdo não pode ser lido.</p>` : ""}</div>`;
   }
 
@@ -256,13 +356,15 @@ window.Forensics = (() => {
     if (!readable().length) return `<p class="notice">Nenhum volume navegável nesta imagem.</p>`;
     if (ui.vol == null || !ui.fs[ui.vol]) return `<section class="ws-card"><div class="fx-body">${volumePicker("files")}<p class="fx-hint">Lendo o volume…</p></div></section>`;
     const l = ui.listing, f = ui.find, r = f.result;
-    const crumbs = l ? `<nav class="fx-crumbs"><button type="button" class="btn ghost small" data-act="root"><i class="fas fa-house"></i></button>${(l.path || "").split(/[\\/]/).filter(Boolean).map(p => `<span>${esc(p)}</span>`).join('<i class="fas fa-chevron-right"></i>')}${l.parent != null ? `<button type="button" class="btn ghost small" data-act="up" title="Pasta acima"><i class="fas fa-arrow-up"></i></button>` : ""}</nav>` : "";
+    const crumbs = l ? `<nav class="fx-crumbs"><button type="button" class="btn ghost small" data-act="root"><i class="fas fa-house"></i></button>${(l.path || "").split(/[\\/]/).filter(Boolean).map(p => `<span>${esc(p)}</span>`).join('<i class="fas fa-chevron-right"></i>')}${l.parent != null ? `<button type="button" class="btn ghost small" data-act="up" title="Pasta acima"><i class="fas fa-arrow-up"></i></button>` : ""}
+      <span class="fx-crumb-actions"><button type="button" class="btn ghost small" data-act="extract-dir"${dis()} title="Copia ${l.parent == null ? "o volume inteiro" : "esta pasta e tudo o que há dentro"} para a pasta de trabalho, com cadeia de custódia"><i class="fas fa-file-export"></i> ${l.parent == null ? "Extrair tudo" : "Extrair esta pasta"}</button></span></nav>` : "";
     const rows = r ? r.entries.map(e => entryRow(e, true)).join("") : l ? l.entries.slice(0, 3000).map(e => entryRow(e)).join("") : "";
+    const foundFiles = r ? r.entries.filter(e => !e.dir && (e.readable ?? true)).length : 0;
     const count = r ? `${fmtNum(r.total)} encontrados${r.truncated ? ` · mostrando ${fmtNum(r.entries.length)}` : ""}` : l ? `${fmtNum(l.entries.length)} itens${l.entries.length > 3000 ? " · mostrando 3.000 (use a busca)" : ""}` : "";
     return `<section class="ws-card"><div class="fx-toolbar">${volumePicker("files")}
-        <form class="fx-search" data-form="find"><input type="search" name="text" placeholder="Nome, parte do caminho ou curinga (*.evtx, ntuser*)" value="${esc(f.text)}" spellcheck="false"><select name="category">${CATEGORIES.map(([v, l2]) => `<option value="${v}"${v === f.category ? " selected" : ""}>${esc(l2)}</option>`).join("")}</select><label class="fx-check"><input type="checkbox" name="deletedOnly"${f.deletedOnly ? " checked" : ""}> só apagados</label><button type="submit" class="btn ghost small"${dis()}><i class="fas fa-magnifying-glass"></i> Buscar</button>${r ? `<button type="button" class="btn ghost small" data-act="clearfind">Voltar às pastas</button>` : ""}</form></div>
+        <form class="fx-search" data-form="find"><input type="search" name="text" placeholder="Nome, parte do caminho ou curinga (*.evtx, ntuser*)" value="${esc(f.text)}" spellcheck="false"><select name="category">${CATEGORIES.map(([v, l2]) => `<option value="${v}"${v === f.category ? " selected" : ""}>${esc(l2)}</option>`).join("")}</select><label class="fx-check"><input type="checkbox" name="deletedOnly"${f.deletedOnly ? " checked" : ""}> só apagados</label><button type="submit" class="btn ghost small"${dis()}><i class="fas fa-magnifying-glass"></i> Buscar</button>${r ? `<button type="button" class="btn ghost small" data-act="clearfind">Voltar às pastas</button>` : ""}</form>${foundFiles ? `<button type="button" class="btn ghost small" data-act="extract-found"${dis()} title="Extrai os ${fmtNum(foundFiles)} arquivos encontrados"><i class="fas fa-file-export"></i> Extrair os encontrados</button>` : ""}</div>
       ${r ? "" : crumbs}${selectionBar()}
-      <div class="fx-split"><div class="fx-scroll fx-tall"><table class="ws-table fx-dense fx-files"><thead><tr><th></th><th>Nome</th><th class="num">Tamanho</th><th>Modificado</th><th>Criado</th><th>Origem</th></tr></thead><tbody>${rows || `<tr><td colspan="6">Pasta vazia.</td></tr>`}</tbody></table><p class="fx-hint fx-pad">${count}</p></div>${detailPanel()}</div></section>`;
+      <div class="fx-split"><div class="fx-scroll fx-tall"><table class="ws-table fx-dense fx-files">${fileHead()}<tbody>${rows || `<tr><td colspan="${fileCols()}">Pasta vazia.</td></tr>`}</tbody></table><p class="fx-hint fx-pad">${count}</p></div>${detailPanel()}</div></section>`;
   }
 
   // ---------------------------------------------------------- disk: deleted
@@ -275,7 +377,7 @@ window.Forensics = (() => {
     return `<section class="ws-card"><div class="fx-toolbar">${volumePicker("deleted")}<button type="button" class="btn primary small" data-act="list-deleted"${dis(ui.fs[ui.vol])}><i class="fas fa-trash-arrow-up"></i> Listar apagados</button>${r ? `<input type="search" data-deleted-filter placeholder="Filtrar a lista" value="${esc(ui.deleted.filter)}">` : ""}</div>
       <div class="fx-body"><p class="fx-hint">Arquivos e pastas apagados encontrados pelos metadados: registros da MFT não reaproveitados, nomes na folga dos índices NTFS, entradas de diretório FAT/exFAT e inodes ext. A coluna “Recuperação” estima se o conteúdo ainda está no disco, comparando os clusters com o mapa de alocação. Nada precisa ser “recuperado” antes: selecione e extraia.</p>${summary}</div>
       ${selectionBar()}
-      ${r ? `<div class="fx-split"><div class="fx-scroll fx-tall"><table class="ws-table fx-dense fx-files"><thead><tr><th></th><th>Caminho</th><th class="num">Tamanho</th><th>Modificado</th><th>Criado</th><th>Origem</th></tr></thead><tbody>${entries.slice(0, 5000).map(e => entryRow(e, true)).join("") || `<tr><td colspan="6">Nenhum item apagado encontrado.</td></tr>`}</tbody></table><p class="fx-hint fx-pad">${fmtNum(r.total)} apagados${r.truncated || entries.length > 5000 ? " · lista limitada; use a busca em Arquivos para refinar" : ""}</p></div>${detailPanel()}</div>` : ""}</section>`;
+      ${r ? `<div class="fx-split"><div class="fx-scroll fx-tall"><table class="ws-table fx-dense fx-files">${fileHead()}<tbody>${entries.slice(0, 5000).map(e => entryRow(e, true)).join("") || `<tr><td colspan="${fileCols()}">Nenhum item apagado encontrado.</td></tr>`}</tbody></table><p class="fx-hint fx-pad">${fmtNum(r.total)} apagados${r.truncated || entries.length > 5000 ? " · lista limitada; use a busca em Arquivos para refinar" : ""}</p></div>${detailPanel()}</div>` : ""}</section>`;
   }
 
   // ---------------------------------------------------------- disk: registry
@@ -396,7 +498,7 @@ window.Forensics = (() => {
       const t = ui.tab;
       body = ui.s.kind === "memory"
         ? (t === "processes" ? processesTab() : t === "indicators" ? indicatorsTab() : t === "carve" ? carveTab() : memoryOverview())
-        : (t === "files" ? filesTab() : t === "deleted" ? deletedTab() : t === "registry" ? registryTab() : t === "carve" ? carveTab() : t === "insights" ? insightsTab() : volumesCard() + collectCard() + triageCard());
+        : (t === "files" ? filesTab() : t === "content" ? contentTab() : t === "deleted" ? deletedTab() : t === "registry" ? registryTab() : t === "carve" ? carveTab() : t === "insights" ? insightsTab() : (logical() ? "" : volumesCard()) + collectCard() + triageCard());
     }
     host.innerHTML = `<div class="fx-page">${ui.s ? header() + tabs() : opener()}
       <section class="ws-card" id="fx-progress"${ui.running ? "" : " hidden"}>${progressCard()}</section>
@@ -418,19 +520,98 @@ window.Forensics = (() => {
   const quick = async (cmd, args) => { try { return await api(cmd, args, { silent: true }); } catch (error) { toast(String(error).replace(/^Error:\s*/, ""), "err"); return null; } };
   const addAnalysis = paths => { for (const p of paths || []) if (!ui.analysis.includes(p)) ui.analysis.push(p); };
 
+  // Fresh page state for one piece of evidence (new objects: the state of the
+  // evidence it was found in stays saved as it was).
+  function fresh(s) {
+    return {
+      s, tab: s.kind === "disk" && s.logical ? "content" : "overview", fs: {}, vol: null, listing: null, detail: null, selection: new Map(), registry: null, hives: null, verify: null,
+      find: { text: "", category: "", deletedOnly: false, result: null }, deleted: { result: null, filter: "" },
+      carve: { volume: s.gaps?.length ? "" : String(s.volumes?.find(v => v.readable)?.index ?? s.volumes?.[0]?.index ?? ""), scope: "free", kinds: "logs", result: null },
+      triage: { options: { ...ui.triage.options }, result: null }, collect: { carve: !s.logical, last: null }, insights: { show: "relevant", kind: "" },
+      memory: { view: null, indicators: null, pid: null, filter: "", kind: "", common: false, flaggedOnly: false, export: null },
+      inventory: { view: null, open: null, kind: "", filter: "" },
+    };
+  }
+
+  // Reads what the evidence shows first: the file systems (and, in a logical image,
+  // what kinds of files it holds) or the memory's processes.
+  async function load(s) {
+    if (s.kind === "disk") {
+      for (const v of s.volumes.filter(v => v.readable)) { await readFs(v.index); if (ui.s !== s) return; }
+      if (s.logical && readable().length) { await inventory(); if (ui.s === s && ui.vol != null && !ui.listing) await browse(ui.vol); }
+    } else await analyzeMemory();
+  }
+
   async function open(kind) {
     try {
       const s = await api("forensic_open", { kind }, { silent: true });
       if (!s) return;
-      if (ui.s) void api("forensic_close", { token: ui.s.token }, { silent: true }).catch(() => {});
-      Object.assign(ui, { s, tab: "overview", fs: {}, vol: null, listing: null, detail: null, selection: new Map(), registry: null, hives: null, verify: null, error: "", analysis: [] });
-      ui.find.result = null; ui.deleted.result = null; ui.carve.result = null; ui.triage.result = null;
-      ui.memory = { view: null, indicators: null, pid: null, filter: "", kind: "", common: false, flaggedOnly: false, export: null };
-      ui.carve.volume = s.gaps?.length ? "" : String(s.volumes.find(v => v.readable)?.index ?? s.volumes[0]?.index ?? "");
+      const root = ui.stack[0]?.s || ui.s;
+      if (root) void api("forensic_close", { token: root.token }, { silent: true }).catch(() => {});
+      ui.stack = [];
+      Object.assign(ui, fresh(s), { error: "", analysis: [] });
       render();
-      if (s.kind === "disk") { for (const v of s.volumes.filter(v => v.readable)) await readFs(v.index); }
-      else await analyzeMemory();
+      await load(s);
     } catch (error) { toast(String(error).replace(/^Error:\s*/, ""), "err"); }
+  }
+
+  // A memory copy or disk image found inside this evidence, opened in place.
+  async function openInner(volume, id, kind) {
+    const s = await track("Abrindo a evidência encontrada", "forensic_open_inner", { token: ui.s.token, volume, id, kind: kind || null });
+    if (!s) { render(); return; }
+    ui.stack.push(Object.fromEntries(SESSION_KEYS.map(k => [k, ui[k]])));
+    Object.assign(ui, fresh(s), { error: "" });
+    render();
+    toast(`${s.name} aberto a partir de ${ui.stack.at(-1).s.name}.`, "ok");
+    await load(s);
+  }
+
+  // Back to the evidence at `depth` in the chain, closing everything opened after it.
+  function back(depth = ui.stack.length - 1) {
+    while (ui.stack.length > depth && ui.stack.length) {
+      void api("forensic_close", { token: ui.s.token }, { silent: true }).catch(() => {});
+      Object.assign(ui, ui.stack.pop());
+    }
+    ui.error = "";
+    render();
+  }
+
+  async function inventory(refresh = false) {
+    const v = await track("Identificando o conteúdo", "forensic_inventory", { token: ui.s.token, refresh });
+    if (v) ui.inventory.view = v;
+    render();
+  }
+
+  async function needOutput() {
+    if (!ui.s.output) await chooseOutput();
+    return !!ui.s.output;
+  }
+
+  // Extracts and, when asked, opens in the Análise what it reads as it is.
+  async function extractThen(items, toAnalysis) {
+    if (!(await needOutput())) return;
+    const r = await extract(items);
+    if (toAnalysis && r) { if (r.analysis.length) await send(); else toast("Nada disso a Análise lê como está; os arquivos ficaram na pasta de trabalho.", "info"); }
+  }
+
+  async function extractGroup(groups, kinds, toAnalysis, label) {
+    if (!(await needOutput())) return;
+    const r = await track(label, "forensic_extract_group", { token: ui.s.token, groups, kinds });
+    if (r) {
+      addAnalysis(r.analysis);
+      toast(`${fmtNum(r.files)} arquivo(s) extraídos (${fmtBytes(r.bytes)}) com cadeia de custódia.`, "ok");
+      if (toAnalysis) { if (r.analysis.length) await send(); else toast("Nada disso a Análise lê como está.", "info"); }
+    }
+    render();
+  }
+
+  async function extractAll() {
+    const roots = [];
+    for (const v of readable()) {
+      const top = await quick("forensic_list", { token: ui.s.token, volume: v.index, dir: null });
+      if (top) roots.push({ volume: v.index, id: top.dir });
+    }
+    await extractThen(roots, false);
   }
 
   async function readFs(index) {
@@ -474,6 +655,7 @@ window.Forensics = (() => {
     const r = await track(`Extraindo ${fmtNum(items.length)} item(ns)`, "forensic_extract", { token: ui.s.token, items });
     if (r) { addAnalysis(r.analysis); toast(`${fmtNum(r.files)} arquivo(s) extraídos (${fmtBytes(r.bytes)}) com cadeia de custódia.`, "ok"); ui.selection.clear(); }
     render();
+    return r;
   }
 
   const hasInsights = i => !!(i && (i.stories?.length || i.signals?.length || i.window));
@@ -487,7 +669,7 @@ window.Forensics = (() => {
   // Everything there is to read, in one go: full triage (live and deleted logs,
   // artifacts, USN), log blocks left in free space, then straight to the Análise.
   async function collect() {
-    const r = await track("Coletando todos os logs", "forensic_collect", { token: ui.s.token, options: { carve: ui.collect.carve } });
+    const r = await track("Coletando todos os logs", "forensic_collect", { token: ui.s.token, options: { carve: ui.collect.carve && !logical() } });
     if (!r) { render(); return; }
     ui.triage.result = r.triage; ui.collect.last = r;
     addAnalysis(r.analysis);
@@ -623,6 +805,7 @@ window.Forensics = (() => {
       ui.tab = button.dataset.tab; ui.error = "";
       // Each tab loads what it shows on first visit; nothing here writes to disk.
       if (ui.tab === "files" && ui.vol != null && !ui.listing) void browse(ui.vol);
+      else if (ui.tab === "content" && !ui.inventory.view && readable().length && !busy()) { render(); void inventory(); }
       else if (ui.tab === "deleted" && ui.vol != null && ui.fs[ui.vol] && !ui.deleted.result && !busy()) { render(); void listDeleted(); }
       else if (ui.tab === "registry" && !ui.hives && !ui.registry && !busy()) { render(); void findHives(); }
       else render();
@@ -632,7 +815,7 @@ window.Forensics = (() => {
     const T = ui.s?.token;
     ({
       open: () => open(button.dataset.kind),
-      close: () => { void api("forensic_close", { token: T }, { silent: true }).catch(() => {}); ui.s = null; ui.error = ""; render(); },
+      close: () => { void api("forensic_close", { token: ui.stack[0]?.s.token || T }, { silent: true }).catch(() => {}); ui.stack = []; ui.s = null; ui.error = ""; render(); },
       output: chooseOutput, verify, triage, carve, send, cancel, memscan: memScan, memexport: memExport, memory: analyzeMemory, hash,
       readfs: () => readFs(Number(button.dataset.volume)),
       browse: () => { ui.tab = "files"; ui.detail = null; void browse(Number(button.dataset.volume)); },
@@ -640,7 +823,7 @@ window.Forensics = (() => {
       clearfind: () => { ui.find.result = null; render(); },
       clearsel: () => { ui.selection.clear(); render(); },
       extract: () => extract([...ui.selection.values()].map(s => ({ volume: s.volume, id: s.id }))),
-      "extract-one": () => extract([{ volume: ui.vol, id: ui.detail.entry.id }]),
+      "extract-one": () => extractThen([{ volume: ui.vol, id: ui.detail.entry.id }], false),
       "extract-stream": () => extract([{ volume: ui.vol, id: ui.detail.entry.id, stream: button.dataset.stream }]),
       "list-deleted": listDeleted, "find-hives": findHives,
       "open-hive": () => openHive(ui.vol, ui.detail.entry.id, ui.detail.path),
@@ -652,6 +835,22 @@ window.Forensics = (() => {
       "ins-open": () => openOnDisk(Number(button.dataset.volume), button.dataset.id, button.dataset.parent || null),
       "ins-carve": () => carveLogs(button.dataset.volume === "" || button.dataset.volume == null ? null : Number(button.dataset.volume)),
       "ins-tab": () => { ui.tab = "insights"; render(); },
+      back: () => back(button.dataset.depth == null ? undefined : Number(button.dataset.depth)),
+      inventory: () => inventory(!!button.dataset.refresh),
+      "open-inner": () => openInner(Number(button.dataset.volume), button.dataset.id, button.dataset.kind),
+      "send-one": () => extractThen([{ volume: ui.vol, id: ui.detail.entry.id }], true),
+      "extract-item": () => extractThen([{ volume: Number(button.dataset.volume), id: button.dataset.id }], false),
+      "send-item": () => extractThen([{ volume: Number(button.dataset.volume), id: button.dataset.id }], true),
+      "extract-dir": () => extractThen([{ volume: ui.vol, id: ui.listing.dir }], false),
+      "extract-found": () => extractThen(ui.find.result.entries.filter(e => !e.dir).map(e => ({ volume: ui.vol, id: e.id })), false),
+      "extract-all": extractAll,
+      "send-readable": () => extractGroup([], button.dataset.kinds.split(",").filter(Boolean), true, "Extraindo o que a Análise lê"),
+      "group-extract": () => { const g = ui.inventory.view.groups.find(x => x.id === button.dataset.group); void extractGroup([g.id], [], false, `Extraindo ${g.label.toLowerCase()}`); },
+      "group-send": () => { const g = ui.inventory.view.groups.find(x => x.id === button.dataset.group); void extractGroup([], g.kinds.filter(k => kindOf(k.id).analysis).map(k => k.id), true, `Extraindo ${g.label.toLowerCase()} para a Análise`); },
+      "kind-extract": () => extractGroup([], [button.dataset.kind], false, `Extraindo ${kindOf(button.dataset.kind).label}`),
+      "kind-send": () => extractGroup([], [button.dataset.kind], true, `Extraindo ${kindOf(button.dataset.kind).label} para a Análise`),
+      "inv-show": () => { Object.assign(ui.inventory, { open: button.dataset.group, kind: button.dataset.kind || "", filter: "" }); render(); ui.host?.querySelector(".fx-group-list")?.scrollIntoView({ block: "start", behavior: "smooth" }); },
+      "inv-close": () => { ui.inventory.open = null; render(); },
     })[act]?.();
   }
 
@@ -671,6 +870,7 @@ window.Forensics = (() => {
     if (t.matches("[data-collect-carve]")) { ui.collect.carve = t.checked; return; }
     if (t.dataset.insights) { ui.insights[t.dataset.insights] = t.value; render(); return; }
     if (t.matches("[data-mem-kind]")) { ui.memory.kind = t.value; render(); return; }
+    if (t.matches("[data-inv-kind]")) { ui.inventory.kind = t.value; render(); return; }
     if (t.matches("[data-mem-common]")) { ui.memory.common = t.checked; render(); return; }
     if (t.matches("[data-mem-flagged]")) { ui.memory.flaggedOnly = t.checked; render(); return; }
   }
@@ -678,8 +878,9 @@ window.Forensics = (() => {
   let typing = null;
   function onInput(event) {
     const t = event.target;
-    const later = fn => { clearTimeout(typing); typing = setTimeout(() => { const pos = t.selectionStart; fn(); const again = ui.host?.querySelector(t.matches("[data-mem-filter]") ? "[data-mem-filter]" : "[data-deleted-filter]"); if (again) { again.focus(); try { again.setSelectionRange(pos, pos); } catch { /* search */ } } }, 220); };
+    const later = fn => { clearTimeout(typing); typing = setTimeout(() => { const pos = t.selectionStart; fn(); const again = ui.host?.querySelector(t.matches("[data-mem-filter]") ? "[data-mem-filter]" : t.matches("[data-inv-filter]") ? "[data-inv-filter]" : "[data-deleted-filter]"); if (again) { again.focus(); try { again.setSelectionRange(pos, pos); } catch { /* search */ } } }, 220); };
     if (t.matches("[data-mem-filter]")) { ui.memory.filter = t.value; later(render); }
+    if (t.matches("[data-inv-filter]")) { ui.inventory.filter = t.value; later(render); }
     if (t.matches("[data-deleted-filter]")) { ui.deleted.filter = t.value; later(render); }
   }
 

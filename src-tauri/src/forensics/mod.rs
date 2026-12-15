@@ -7,6 +7,7 @@ pub mod registry;
 pub mod fs;
 pub mod hash;
 pub mod insight;
+pub mod kind;
 pub mod io;
 pub mod memory;
 pub mod output;

@@ -96,6 +96,55 @@ impl Source for FileSource {
     }
 }
 
+impl<T: Source + ?Sized> Source for Arc<T> {
+    fn len(&self) -> u64 {
+        (**self).len()
+    }
+    fn read_at(&self, offset: u64, buf: &mut [u8]) -> io::Result<usize> {
+        (**self).read_at(offset, buf)
+    }
+}
+
+/// Where evidence files are opened from: the computer's disks or, while
+/// [`with_files`] runs, the inside of other evidence (a disk image or a memory
+/// copy found in an AD1 or in a volume, with its segments and parent disks).
+pub trait Files: Send + Sync {
+    fn open(&self, path: &Path) -> io::Result<Shared>;
+    fn is_file(&self, path: &Path) -> bool;
+}
+
+thread_local! {
+    static FILES: std::cell::RefCell<Option<Arc<dyn Files>>> = const { std::cell::RefCell::new(None) };
+}
+
+/// Runs `f` with evidence files (and their sibling segments) opened from `files`, on this thread.
+pub fn with_files<T>(files: Arc<dyn Files>, f: impl FnOnce() -> T) -> T {
+    struct Restore(Option<Arc<dyn Files>>);
+    impl Drop for Restore {
+        fn drop(&mut self) {
+            let previous = self.0.take();
+            FILES.with(|c| *c.borrow_mut() = previous);
+        }
+    }
+    let _restore = Restore(FILES.with(|c| c.borrow_mut().replace(files)));
+    f()
+}
+
+/// Opens an evidence file for reading (see [`with_files`]).
+pub fn open_file(path: &Path) -> io::Result<Shared> {
+    match FILES.with(|c| c.borrow().clone()) {
+        Some(files) => files.open(path),
+        None => Ok(Arc::new(FileSource::open(path)?)),
+    }
+}
+
+pub fn is_file(path: &Path) -> bool {
+    match FILES.with(|c| c.borrow().clone()) {
+        Some(files) => files.is_file(path),
+        None => path.is_file(),
+    }
+}
+
 /// A window of another source (a partition, a stream inside a container).
 pub struct Slice {
     inner: Shared,

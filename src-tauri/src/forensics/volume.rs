@@ -40,6 +40,11 @@ pub fn scan(disk: &Shared) -> Vec<Mapped> {
     let len = disk.len();
     let head = read_some(disk.as_ref(), 0, 8192).unwrap_or_default();
     // A volume without a partition table (a partition image, a USB stick formatted whole).
+    // An AD1 logical image is one tree of collected items, without partitions.
+    if head.starts_with(super::container::ad1::LOGICAL) {
+        push(&mut out, disk.clone(), 0, len, "Imagem lógica", "Itens coletados (FTK)", "");
+        return out;
+    }
     if !identify(disk).0.is_empty() && !is_gpt(&head, 512) && !is_gpt(&head, 4096) {
         push(&mut out, disk.clone(), 0, len, "Sem tabela", "Volume inteiro", "");
         return out;
@@ -74,7 +79,7 @@ pub fn scan(disk: &Shared) -> Vec<Mapped> {
 
 fn push(out: &mut Vec<Mapped>, source: Shared, start: u64, size: u64, scheme: &str, partition: &str, type_id: &str) {
     let (filesystem, label, note) = identify(&source);
-    let readable = matches!(filesystem.as_str(), "NTFS" | "FAT12" | "FAT16" | "FAT32" | "exFAT" | "ext2" | "ext3" | "ext4");
+    let readable = matches!(filesystem.as_str(), "NTFS" | "FAT12" | "FAT16" | "FAT32" | "exFAT" | "ext2" | "ext3" | "ext4" | "AD1");
     let shadow_copies = if filesystem == "NTFS" { shadow_copies(&source) } else { Vec::new() };
     out.push(Mapped {
         volume: Volume {
@@ -216,6 +221,11 @@ pub fn identify(v: &Shared) -> (String, String, Option<String>) {
     let at = |o: usize, sig: &[u8]| b.get(o..o + sig.len()) == Some(sig);
     if at(3, b"NTFS    ") {
         return ("NTFS".into(), String::new(), None);
+    }
+    if at(0, super::container::ad1::LOGICAL) && b.len() >= 0x5C {
+        let (at, len) = (u64le(&b, 0x34) as usize, (u32le(&b, 0x2C) as usize).min(4096));
+        let label = b.get(at..at + len).map(super::fs::ad1::text).unwrap_or_default();
+        return ("AD1".into(), label, None);
     }
     if at(3, b"-FVE-FS-") || at(3, b"MSWIN4.1") && at(0x1A8, b"-FVE-FS-") {
         return ("BitLocker".into(), String::new(), Some("Volume criptografado com BitLocker: o conteúdo só pode ser lido com a chave de recuperação, fora desta ferramenta (ex.: dislocker/bdemount) e depois aberto como imagem bruta.".into()));

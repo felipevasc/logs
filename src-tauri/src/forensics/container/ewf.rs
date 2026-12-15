@@ -2,7 +2,7 @@
 //! Segments are found by name; chunks are decompressed on demand and cached.
 
 use super::ContainerInfo;
-use crate::forensics::io::{read_exact_at, read_vec, BlockDevice, Blocks, FileSource, Source};
+use crate::forensics::io::{is_file, open_file, read_exact_at, read_vec, BlockDevice, Blocks, Shared, Source};
 use crate::forensics::util::{asciiz, u32le, u64le, utf16};
 use std::io::{self, Read};
 use std::path::{Path, PathBuf};
@@ -21,7 +21,7 @@ struct Chunk {
 }
 
 pub struct Ewf {
-    files: Vec<FileSource>,
+    files: Vec<Shared>,
     chunks: Vec<Chunk>,
     chunk_size: usize,
     media_size: u64,
@@ -91,7 +91,7 @@ pub fn open(first: &Path, info: &mut ContainerInfo) -> Result<Arc<dyn Source>, S
     let mut n = 1u32;
     let mut path = first.to_path_buf();
     while !done {
-        let file = FileSource::open(&path).map_err(|e| format!("Não foi possível abrir o segmento {}: {e}", path.display()))?;
+        let file = open_file(&path).map_err(|e| format!("Não foi possível abrir o segmento {}: {e}", path.display()))?;
         let mut head = [0u8; 13];
         read_exact_at(&file, 0, &mut head).map_err(|_| format!("Segmento {} vazio ou truncado.", path.display()))?;
         if &head[..8] != SIGNATURE {
@@ -207,7 +207,7 @@ pub fn open(first: &Path, info: &mut ContainerInfo) -> Result<Arc<dyn Source>, S
         if next_segment && !done {
             n += 1;
             match segment_name(first, n) {
-                Some(p) if p.is_file() => path = p,
+                Some(p) if is_file(&p) => path = p,
                 _ => {
                     info.warnings.push(format!("Faltam segmentos a partir do nº {n}; o restante da mídia aparece zerado."));
                     break;

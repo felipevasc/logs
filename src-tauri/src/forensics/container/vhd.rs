@@ -1,7 +1,7 @@
 //! Microsoft virtual disks: VHD (fixed, dynamic, differencing) and VHDX.
 
 use super::ContainerInfo;
-use crate::forensics::io::{read_some, read_vec, BlockDevice, Blocks, FileSource, Shared, Slice, Source};
+use crate::forensics::io::{is_file, open_file, read_some, read_vec, BlockDevice, Blocks, Shared, Slice, Source};
 use crate::forensics::util::{guid, u16le, u32be, u32le, u64be, u64le};
 use std::io;
 use std::path::Path;
@@ -10,7 +10,7 @@ use std::sync::Arc;
 // ------------------------------------------------------------------ VHD
 
 struct Dynamic {
-    file: FileSource,
+    file: Shared,
     bat: Vec<u32>,
     block_size: usize,
     bitmap_size: u64,
@@ -54,13 +54,13 @@ impl BlockDevice for Dynamic {
     }
 }
 
-pub fn is_vhd(file: &FileSource) -> bool {
+pub fn is_vhd(file: &dyn Source) -> bool {
     let len = file.len();
     len >= 512 && (read_some(file, len - 512, 8).map(|b| b == b"conectix").unwrap_or(false) || read_some(file, len.saturating_sub(511), 8).map(|b| b == b"conectix").unwrap_or(false) || read_some(file, 0, 8).map(|b| b == b"conectix").unwrap_or(false))
 }
 
 pub fn open_vhd(path: &Path, info: &mut ContainerInfo, depth: usize) -> Result<Shared, String> {
-    let file = FileSource::open(path).map_err(|e| e.to_string())?;
+    let file = open_file(path).map_err(|e| e.to_string())?;
     let len = file.len();
     let mut footer = read_some(&file, len.saturating_sub(512), 512).map_err(|e| e.to_string())?;
     if !footer.starts_with(b"conectix") {
@@ -77,7 +77,7 @@ pub fn open_vhd(path: &Path, info: &mut ContainerInfo, depth: usize) -> Result<S
     match disk_type {
         2 => {
             info.format = "VHD fixo".into();
-            Ok(Arc::new(Slice::new(Arc::new(file), 0, size)))
+            Ok(Arc::new(Slice::new(file, 0, size)))
         }
         3 | 4 => {
             let header_at = u64be(&footer, 16);
@@ -129,7 +129,7 @@ fn find_parent(child: &Path, name: &str) -> Option<std::path::PathBuf> {
         return None;
     }
     let candidate = child.parent()?.join(file);
-    candidate.is_file().then_some(candidate)
+    is_file(&candidate).then_some(candidate)
 }
 
 // ------------------------------------------------------------------ VHDX
@@ -142,7 +142,7 @@ const LOGICAL_SECTOR_SIZE: &str = "8141BF1D-A96F-4709-BA47-F233A8FAAB5F";
 const PARENT_LOCATOR: &str = "A8D35F2D-B30B-454D-ABF7-D3D84834AB0C";
 
 struct Vhdx {
-    file: FileSource,
+    file: Shared,
     bat: Vec<u64>,
     block_size: usize,
     chunk_ratio: u64,
@@ -195,7 +195,7 @@ impl BlockDevice for Vhdx {
 }
 
 pub fn open_vhdx(path: &Path, info: &mut ContainerInfo, depth: usize) -> Result<Shared, String> {
-    let file = FileSource::open(path).map_err(|e| e.to_string())?;
+    let file = open_file(path).map_err(|e| e.to_string())?;
     let head = read_vec(&file, 0, 320 * 1024).map_err(|_| "VHDX truncado.".to_string())?;
     if !head.starts_with(b"vhdxfile") {
         return Err("Assinatura VHDX ausente.".into());

@@ -135,7 +135,7 @@ impl Collector {
         if lower == "$extend/$usnjrnl" {
             facts.usn = true;
         }
-        if lower.starts_with("windows/prefetch/") && name.ends_with(".pf") {
+        if (lower.starts_with("windows/prefetch/") || facts.kind == "AD1") && name.ends_with(".pf") {
             facts.prefetch += 1;
             if let Some((exe, _)) = name.rsplit_once('-') {
                 if self.prefetch.len() < 50_000 {

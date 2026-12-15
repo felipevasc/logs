@@ -2,7 +2,7 @@
 //! sparse, split sparse (`-s001.vmdk`) and stream-optimized (compressed) extents.
 
 use super::ContainerInfo;
-use crate::forensics::io::{read_some, read_vec, BlockDevice, Blocks, Concat, FileSource, Shared, Slice, Source};
+use crate::forensics::io::{is_file, open_file, read_some, read_vec, BlockDevice, Blocks, Concat, Shared, Slice, Source};
 use crate::forensics::util::{u32le, u64le};
 use parking_lot::Mutex;
 use std::io::{self, Read};
@@ -10,7 +10,7 @@ use std::path::{Path, PathBuf};
 use std::sync::Arc;
 
 struct Sparse {
-    file: FileSource,
+    file: Shared,
     gd: Vec<u32>,
     gtes: usize,
     grain: u64,
@@ -77,7 +77,7 @@ pub fn is_descriptor(head: &[u8]) -> bool {
 
 /// Opens a sparse extent; `parent`/`base` give the bytes of unallocated grains.
 fn open_sparse(path: &Path, info: &mut ContainerInfo, parent: Option<Shared>, base: u64) -> Result<(Shared, String), String> {
-    let file = FileSource::open(path).map_err(|e| e.to_string())?;
+    let file = open_file(path).map_err(|e| e.to_string())?;
     let mut h = read_vec(&file, 0, 512).map_err(|e| e.to_string())?;
     if !h.starts_with(b"KDMV") {
         return Err(format!("{} não é uma extensão VMDK esparsa.", path.display()));
@@ -153,7 +153,7 @@ fn descriptor_value(descriptor: &str, key: &str) -> Option<String> {
 }
 
 pub fn open(path: &Path, info: &mut ContainerInfo, depth: usize) -> Result<Shared, String> {
-    let file = FileSource::open(path).map_err(|e| e.to_string())?;
+    let file = open_file(path).map_err(|e| e.to_string())?;
     let head = read_some(&file, 0, 4096).map_err(|e| e.to_string())?;
     let dir = path.parent().unwrap_or(Path::new("."));
     let (descriptor, sparse_self) = if is_sparse(&head) {
@@ -168,7 +168,7 @@ pub fn open(path: &Path, info: &mut ContainerInfo, depth: usize) -> Result<Share
     // Snapshots (`-000001.vmdk`) read missing grains from the parent disk.
     let parent = descriptor_value(&descriptor, "parentFileNameHint").filter(|p| !p.is_empty()).and_then(|hint| {
         let p = dir.join(hint.rsplit(['\\', '/']).next().unwrap_or(&hint));
-        if depth >= 8 || !p.is_file() {
+        if depth >= 8 || !is_file(&p) {
             info.warnings.push(format!("Disco pai “{hint}” não encontrado: o que não foi gravado no snapshot aparece zerado."));
             return None;
         }
@@ -183,7 +183,7 @@ pub fn open(path: &Path, info: &mut ContainerInfo, depth: usize) -> Result<Share
         for e in &list {
             let len = e.sectors * 512;
             let part: Shared = match (e.kind.as_str(), &e.file) {
-                ("FLAT" | "VMFS" | "VMFSRAW" | "VMFSRDM", Some(f)) => Arc::new(Slice::new(Arc::new(FileSource::open(f).map_err(|err| format!("Extensão {} indisponível: {err}", f.display()))?), e.offset * 512, len)),
+                ("FLAT" | "VMFS" | "VMFSRAW" | "VMFSRDM", Some(f)) => Arc::new(Slice::new(open_file(f).map_err(|err| format!("Extensão {} indisponível: {err}", f.display()))?, e.offset * 512, len)),
                 ("SPARSE", Some(f)) => open_sparse(f, info, parent.clone(), base)?.0,
                 ("ZERO", _) => Arc::new(Zero(len)),
                 (other, _) => return Err(format!("Extensão VMDK do tipo {other} ainda não é lida.")),

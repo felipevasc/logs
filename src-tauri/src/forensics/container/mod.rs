@@ -1,11 +1,12 @@
 //! Evidence containers: turns an image file into the byte stream of the media it holds.
 
+pub mod ad1;
 pub mod ewf;
 pub mod qcow;
 pub mod vhd;
 pub mod vmdk;
 
-use super::io::{read_some, Concat, FileSource, Shared, Source};
+use super::io::{is_file, open_file, read_some, Concat, Shared, Source};
 use serde::Serialize;
 use std::path::{Path, PathBuf};
 use std::sync::Arc;
@@ -46,8 +47,8 @@ pub fn open(path: &Path) -> Result<Opened, String> {
 }
 
 pub(crate) fn open_path(path: &Path, info: &mut ContainerInfo, depth: usize) -> Result<Shared, String> {
-    let file = FileSource::open(path).map_err(|e| format!("Não foi possível abrir {}: {e}", path.display()))?;
-    let head = read_some(&file, 0, 4096).map_err(|e| e.to_string())?;
+    let file = open_file(path).map_err(|e| format!("Não foi possível abrir {}: {e}", path.display()))?;
+    let head = read_some(file.as_ref(), 0, 4096).map_err(|e| e.to_string())?;
     if head.starts_with(ewf::SIGNATURE) {
         return ewf::open(path, info);
     }
@@ -57,8 +58,8 @@ pub(crate) fn open_path(path: &Path, info: &mut ContainerInfo, depth: usize) -> 
     if head.starts_with(ewf::EWF2) || head.starts_with(b"LEF2") {
         return unsupported(info, "Ex01/Lx01 (EWF2)", "O formato EWF2 ainda não é lido. Converta para E01 (ewfexport) ou raw.");
     }
-    if head.starts_with(b"ADSEGMENTEDFILE") {
-        return unsupported(info, "AD1 (FTK lógico)", "Imagens AD1 são lógicas e proprietárias: abra-as no FTK Imager e exporte os arquivos ou crie uma imagem E01/raw.");
+    if head.starts_with(ad1::SEGMENTED) || head.starts_with(ad1::ENCRYPTED) {
+        return ad1::open(path, info);
     }
     if head.starts_with(b"vhdxfile") {
         return vhd::open_vhdx(path, info, depth);
@@ -72,7 +73,7 @@ pub(crate) fn open_path(path: &Path, info: &mut ContainerInfo, depth: usize) -> 
     if head.starts_with(b"COWD") {
         return unsupported(info, "VMDK ESX esparso (COWD)", "Este tipo de snapshot do ESX ainda não é lido; consolide o disco ou converta para VMDK flat.");
     }
-    if vhd::is_vhd(&file) {
+    if vhd::is_vhd(file.as_ref()) {
         return vhd::open_vhd(path, info, depth);
     }
     if head.starts_with(b"AFF") || head.starts_with(b"PK\x03\x04") && path.extension().map(|e| e.eq_ignore_ascii_case("aff4")).unwrap_or(false) {
@@ -85,11 +86,11 @@ pub(crate) fn open_path(path: &Path, info: &mut ContainerInfo, depth: usize) -> 
         info.segments = parts.iter().map(|p| p.file_name().map(|s| s.to_string_lossy().into_owned()).unwrap_or_default()).collect();
         let mut sources: Vec<Shared> = Vec::new();
         for p in &parts {
-            sources.push(Arc::new(FileSource::open(p).map_err(|e| format!("Segmento {} indisponível: {e}", p.display()))?));
+            sources.push(open_file(p).map_err(|e| format!("Segmento {} indisponível: {e}", p.display()))?);
         }
         return Ok(Arc::new(Concat::new(sources)));
     }
-    Ok(Arc::new(file))
+    Ok(file)
 }
 
 fn unsupported(info: &mut ContainerInfo, format: &str, message: &str) -> Result<Shared, String> {
@@ -106,7 +107,7 @@ pub fn split_segments(path: &Path) -> Vec<PathBuf> {
         let mut out = vec![path.to_path_buf()];
         for n in 2.. {
             let p = path.with_extension(format!("{n:0width$}"));
-            if !p.is_file() {
+            if !is_file(&p) {
                 break;
             }
             out.push(p);
@@ -118,7 +119,7 @@ pub fn split_segments(path: &Path) -> Vec<PathBuf> {
         for n in 1..676u32 {
             let next = format!("{}{}", (b'a' + (n / 26) as u8) as char, (b'a' + (n % 26) as u8) as char);
             let p = path.with_extension(next);
-            if !p.is_file() {
+            if !is_file(&p) {
                 break;
             }
             out.push(p);

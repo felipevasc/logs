@@ -59,7 +59,7 @@ try {
   await page.locator('tr[data-entry]', { hasText: "Temp" }).first().dblclick();
   const row = page.locator('tr[data-entry]', { hasText: "Security-antigo.evtx" });
   await row.click();
-  assert.equal(await row.locator("td").count(), 6);
+  assert.equal(await row.locator("td").count(), 7);
   await page.locator(".fx-detail h3", { hasText: "Security-antigo.evtx" }).waitFor();
   assert.match(await page.locator(".fx-detail").innerText(), /Log de eventos do Windows/);
 
@@ -108,6 +108,40 @@ try {
   const detail = await main.innerText();
   assert.match(detail, /whoami/);
   assert.match(detail, /EPROCESS \(físico\)/);
+
+  // Logical image (AD1): what it holds by kind, what deserves attention, and the
+  // evidence inside it opened in place (here a memory copy), then back.
+  await page.evaluate(() => { window.__mockForensicsLogical = true; });
+  await main.getByRole("button", { name: "Fechar" }).click();
+  await main.getByRole("button", { name: /imagem de disco/ }).click();
+  await main.getByRole("heading", { name: /O que há nesta coleta/ }).waitFor();
+  const content = await main.innerText();
+  for (const text of ["Memória", "Logs", "Executáveis e bibliotecas", "Evidências dentro desta", "Merecem atenção", "Help.hta", "foto.jpg", "Possível nota de resgate"]) assert.ok(content.includes(text), text);
+  assert.equal(await page.locator('[data-tab="deleted"]').count(), 0);
+  assert.equal(await page.locator('[data-tab="carve"]').count(), 0);
+  await page.locator(".fx-group", { hasText: "Executáveis e bibliotecas" }).getByRole("button", { name: "Ver", exact: true }).click();
+  await page.locator(".fx-group-list tr", { hasText: "libwasys.sys" }).waitFor();
+  await page.locator(".fx-group").filter({ has: page.locator("header strong", { hasText: /^Logs$/ }) }).getByRole("button", { name: "Extrair todos" }).click();
+  await page.getByText(/arquivo\(s\) extraídos/).first().waitFor();
+
+  await tab("files");
+  await page.locator("tr[data-entry]", { hasText: "caso" }).first().click();
+  const photo = page.locator("tr[data-entry]", { hasText: "foto.jpg" });
+  await photo.waitFor();
+  assert.equal(await photo.locator("td").count(), 6);
+  assert.match(await photo.innerText(), /Executável do Windows/);
+  await photo.click();
+  await page.locator(".fx-detail .fx-alert").waitFor();
+  assert.match(await page.locator(".fx-detail").innerText(), /MD5 gravado/);
+
+  await tab("content");
+  await page.locator("tr", { hasText: "memoria.mem" }).first().getByRole("button", { name: "Abrir aqui" }).click();
+  await main.getByRole("heading", { name: "Processos que merecem atenção" }).waitFor();
+  assert.match(await page.locator(".fx-chain").innerText(), /externo\.ad1/);
+  await main.getByRole("button", { name: "Voltar" }).click();
+  await main.getByRole("heading", { name: /O que há nesta coleta/ }).waitFor();
+  await main.getByRole("button", { name: "Verificar integridade" }).click();
+  await main.getByText(/arquivos conferem com o MD5\/SHA-1 gravado na aquisição/).waitFor();
 
   await page.screenshot({ path: "output/playwright/forensics.png" });
   assert.deepEqual(errors, []);

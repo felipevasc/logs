@@ -6,7 +6,7 @@ pub mod minidump;
 pub mod scan;
 pub mod windows;
 
-use super::io::{read_some, FileSource, Lru, Shared, Source};
+use super::io::{open_file, read_some, Lru, Shared, Source};
 use super::util::{filetime_iso, u16le, u32le, u64le};
 use parking_lot::Mutex;
 use serde::Serialize;
@@ -105,10 +105,9 @@ pub fn looks_like_memory(path: &Path, head: &[u8]) -> bool {
 }
 
 pub fn open(path: &Path) -> Result<Memory, String> {
-    let file = FileSource::open(path).map_err(|e| e.to_string())?;
-    let len = file.len();
-    let head = read_some(&file, 0, 0x2000).map_err(|e| e.to_string())?;
-    let shared: Shared = Arc::new(file);
+    let shared = open_file(path).map_err(|e| e.to_string())?;
+    let len = shared.len();
+    let head = read_some(shared.as_ref(), 0, 0x2000).map_err(|e| e.to_string())?;
     let mut info = MemoryInfo::default();
     if head.starts_with(b"MDMP") {
         let md = minidump::Minidump::open(shared)?;
@@ -170,7 +169,7 @@ fn crash_dump(file: &Shared, h: &[u8], info: &mut MemoryInfo) -> Result<Vec<(u64
             }
             Ok(runs)
         }
-        5 | 2 => {
+        5 | 2 | 6 => {
             let b = read_some(file.as_ref(), 0x2000, 0x38).map_err(|e| e.to_string())?;
             let sig = &b[..4];
             info.format = match sig {

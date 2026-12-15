@@ -163,6 +163,42 @@ pub fn classify(path: &str) -> Option<&'static str> {
     None
 }
 
+/// Like [`classify`], for logical images (AD1): collected files keep their names
+/// but not their places, so artifacts are recognised wherever they are.
+pub fn classify_in(path: &str, logical: bool) -> Option<&'static str> {
+    if let Some(k) = classify(path) {
+        return Some(k);
+    }
+    if !logical {
+        return None;
+    }
+    let p = path.replace('\\', "/").to_ascii_lowercase();
+    let name = p.rsplit('/').next().unwrap_or(&p);
+    let ext = name.rsplit_once('.').map(|(_, e)| e).unwrap_or("");
+    if ext == "pf" {
+        return Some("pf");
+    }
+    if matches!(name, "system" | "software" | "sam" | "security" | "default" | "ntuser.dat" | "usrclass.dat" | "amcache.hve") {
+        return Some("hive");
+    }
+    if name.starts_with("$i") && name.len() > 2 && name != "$i30" {
+        return Some("recycle");
+    }
+    if ext == "lnk" {
+        return Some("lnk");
+    }
+    if matches!(name, "wtmp" | "utmp" | "wtmp.1") {
+        return Some("utmp");
+    }
+    if matches!(name, "btmp" | "btmp.1") {
+        return Some("btmp");
+    }
+    if name == "places.sqlite" {
+        return Some("firefox");
+    }
+    None
+}
+
 fn is_log(kind: &str) -> bool {
     matches!(kind, "evtx" | "log" | "pf" | "wer")
 }
@@ -269,6 +305,7 @@ pub fn run(vols: &[Vol], image: &str, out: &mut Out, opts: &TriageOptions) -> Re
             continue;
         }
         let info = v.fs.info();
+        let logical = info.kind == "AD1";
         collector.volume(v.index, &v.label, &info.kind);
         let total = info.entries as usize;
         let mut targets: Vec<(Entry, String, &'static str)> = Vec::new();
@@ -287,7 +324,7 @@ pub fn run(vols: &[Vol], image: &str, out: &mut Out, opts: &TriageOptions) -> Re
             if info.kind == "NTFS" && !e.deleted && path.eq_ignore_ascii_case("$Extend\\$UsnJrnl") {
                 usn = Some(e.clone());
             }
-            if let Some(kind) = classify(path) {
+            if let Some(kind) = classify_in(path, logical) {
                 if (!e.deleted || (opts.deleted && recoverable(e))) && (if is_log(kind) { opts.logs } else { opts.artifacts }) {
                     targets.push((e.clone(), path.to_string(), kind));
                 }
@@ -643,11 +680,17 @@ fn take(cx: &mut Ctx, v: &Vol, e: &Entry, path: &str, kind: &'static str, image:
 /// Copies chosen entries (folders recursively) to `arquivos/` or `apagados/`.
 pub fn extract(vol: &Vol, ids: &[(u64, String)], out: &mut Out) -> Result<Vec<String>, String> {
     let mut written = Vec::new();
+    let logical = vol.fs.info().kind == "AD1";
+    // Folders are expanded first, so the copy can report how much is left.
     let mut stack: Vec<(u64, String, usize)> = ids.iter().map(|(id, s)| (*id, s.clone(), 0)).collect();
+    let mut files = Vec::new();
+    let mut seen = std::collections::HashSet::new();
     while let Some((id, stream, depth)) = stack.pop() {
         crate::operations::check()?;
+        if !seen.insert((id, stream.clone())) {
+            continue;
+        }
         let e = vol.fs.stat(id)?;
-        let path = vol.fs.path(id);
         if e.dir {
             if depth < 64 {
                 for c in vol.fs.list(id)? {
@@ -661,7 +704,16 @@ pub fn extract(vol: &Vol, ids: &[(u64, String)], out: &mut Out) -> Result<Vec<St
         if !e.readable && e.deleted {
             continue;
         }
+        files.push((id, stream, e));
+    }
+    let total: u64 = files.iter().map(|(_, s, e)| if s.is_empty() { e.size } else { e.streams.iter().find(|x| &x.name == s).map(|x| x.size).unwrap_or(0) }).sum();
+    let mut done = 0u64;
+    for (id, stream, e) in files {
+        crate::operations::check()?;
+        crate::operations::report_progress("imagem", "extract", "Extraindo arquivos", (done >> 20) as usize, (total >> 20).max(1) as usize, "MB", 0);
+        let path = vol.fs.path(id);
         let src = vol.fs.open(id, &stream)?;
+        done += src.len();
         let mut parts: Vec<&str> = vec![&vol.label];
         parts.extend(path.split(['\\', '/']));
         let mut name_owned = String::new();
@@ -672,7 +724,9 @@ pub fn extract(vol: &Vol, ids: &[(u64, String)], out: &mut Out) -> Result<Vec<St
         let dest = out.place(if e.deleted { "apagados" } else { "arquivos" }, &parts);
         let origin = Origin { volume: Some(vol.index), path: if stream.is_empty() { format!("{}\\{}", vol.label, path) } else { format!("{}\\{}:{}", vol.label, path, stream) }, deleted: e.deleted, recovery: e.recovery, modified: e.modified.clone(), created: e.created.clone(), ..Default::default() };
         let dest = out.copy(src.as_ref(), dest, &origin, &mut |_| {})?;
-        if classify(&path).map(is_log).unwrap_or(false) {
+        // What the Análise reads as it is: logs, Prefetch, WER, USN, PCAP…
+        let readable_by_analysis = super::kind::by_name(&e.name).map(|k| super::kind::kind(k).analysis).unwrap_or(false);
+        if stream.is_empty() && (classify_in(&path, logical).map(is_log).unwrap_or(false) || readable_by_analysis) {
             out.analysis.push(dest.clone());
         }
         written.push(dest.display().to_string());

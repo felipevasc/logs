@@ -1,5 +1,6 @@
 //! Read-only file systems over a volume, including what was deleted.
 
+pub mod ad1;
 pub mod ext;
 pub mod fat;
 pub mod lznt1;
@@ -97,6 +98,7 @@ pub fn open(kind: &str, volume: Shared) -> Result<Arc<dyn FileSystem>, String> {
         "FAT12" | "FAT16" | "FAT32" => Ok(Arc::new(fat::Fat::open(volume)?)),
         "exFAT" => Ok(Arc::new(fat::ExFat::open(volume)?)),
         "ext2" | "ext3" | "ext4" => Ok(Arc::new(ext::Ext::open(volume)?)),
+        "AD1" => Ok(Arc::new(ad1::Ad1::open(volume)?)),
         other => Err(format!("{other} ainda não é navegado.")),
     }
 }

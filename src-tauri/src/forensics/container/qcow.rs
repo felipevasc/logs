@@ -1,7 +1,7 @@
 //! QEMU qcow2 (KVM, Proxmox, OpenStack): two-level cluster tables, zlib or zstd compression.
 
 use super::ContainerInfo;
-use crate::forensics::io::{read_some, read_vec, BlockDevice, Blocks, FileSource, Lru, Shared};
+use crate::forensics::io::{is_file, open_file, read_some, read_vec, BlockDevice, Blocks, Lru, Shared};
 use crate::forensics::util::{u32be, u64be};
 use parking_lot::Mutex;
 use std::io::{self, Read};
@@ -11,7 +11,7 @@ use std::sync::Arc;
 pub const MAGIC: &[u8; 4] = b"QFI\xfb";
 
 struct Qcow {
-    file: FileSource,
+    file: Shared,
     cluster_bits: u32,
     l1: Vec<u64>,
     len: u64,
@@ -78,7 +78,7 @@ impl BlockDevice for Qcow {
 }
 
 pub fn open(path: &Path, info: &mut ContainerInfo, depth: usize) -> Result<Shared, String> {
-    let file = FileSource::open(path).map_err(|e| e.to_string())?;
+    let file = open_file(path).map_err(|e| e.to_string())?;
     let h = read_vec(&file, 0, 112).map_err(|_| "qcow2 truncado.".to_string())?;
     if &h[..4] != MAGIC {
         return Err("Assinatura qcow2 ausente.".into());
@@ -106,7 +106,7 @@ pub fn open(path: &Path, info: &mut ContainerInfo, depth: usize) -> Result<Share
     if bo > 0 && bl > 0 && bl < 4096 {
         let name = String::from_utf8_lossy(&read_some(&file, bo, bl).unwrap_or_default()).into_owned();
         let candidate = path.parent().map(|d| d.join(name.rsplit(['\\', '/']).next().unwrap_or(&name)));
-        backing = candidate.filter(|p| p.is_file() && depth < 8).and_then(|p| super::open_path(&p, &mut ContainerInfo::default(), depth + 1).ok());
+        backing = candidate.filter(|p| is_file(p) && depth < 8).and_then(|p| super::open_path(&p, &mut ContainerInfo::default(), depth + 1).ok());
         if backing.is_none() {
             info.warnings.push(format!("Imagem base “{name}” não encontrada: o que não foi gravado nesta camada aparece zerado."));
         }
